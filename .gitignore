@@ -218,3 +218,6 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+# Graphify generated graph, reports, caches and visualizations
+graphify-out/
+

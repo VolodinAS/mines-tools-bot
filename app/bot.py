@@ -90,6 +90,13 @@ async def main() -> None:
     """Инициализация БД, проверка цен и запуск polling."""
     await init_db()
     await check_prices_on_startup()
+
+    # Импортируем планировщик после создания bot/dispatcher и внутри работающего
+    # event loop. Декоратор aiocron при импорте регистрирует задачу расписания;
+    # без этого app.scheduler никогда не загружался и автоматических проверок не было.
+    import app.scheduler  # noqa: F401
+
+    logging.info("Планировщик цен запущен: 09:00, 15:00, 21:00 (Europe/Samara)")
     logging.info("База данных инициализирована. Запуск бота...")
     await dp.start_polling(bot)
 
