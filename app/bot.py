@@ -5,7 +5,13 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
-from aiogram.types import BotCommand, BotCommandScopeChatMember, BufferedInputFile, Message
+from aiogram.types import (
+    BotCommand,
+    BotCommandScopeChat,
+    BotCommandScopeChatMember,
+    BufferedInputFile,
+    Message,
+)
 
 from app.config import CRYSTAL_NAMES, settings
 from app.database import (
@@ -84,6 +90,24 @@ BOT_COMMANDS = PUBLIC_BOT_COMMANDS + ADMIN_ONLY_BOT_COMMANDS
 
 def _is_admin(message: Message) -> bool:
     return bool(message.from_user and message.from_user.id == settings.ADMIN_USER_ID)
+
+
+async def _register_bot_commands() -> None:
+    """Register public commands globally and admin commands in the admin chat."""
+    try:
+        await bot.set_my_commands(PUBLIC_BOT_COMMANDS)
+        admin_chat = await bot.get_chat(settings.ADMIN_CHAT_ID)
+        if admin_chat.type == "private":
+            scope = BotCommandScopeChat(chat_id=settings.ADMIN_CHAT_ID)
+        else:
+            scope = BotCommandScopeChatMember(
+                chat_id=settings.ADMIN_CHAT_ID,
+                user_id=settings.ADMIN_USER_ID,
+            )
+        await bot.set_my_commands(BOT_COMMANDS, scope=scope)
+        logging.info("Список команд Telegram зарегистрирован")
+    except Exception:
+        logging.exception("Не удалось зарегистрировать список команд Telegram; polling продолжится")
 
 
 async def _send_max_prices(message: Message, period: str, period_name: str) -> None:
@@ -288,15 +312,7 @@ async def main() -> None:
     # без этого app.scheduler никогда не загружался и автоматических проверок не было.
     import app.scheduler  # noqa: F401
 
-    await bot.set_my_commands(PUBLIC_BOT_COMMANDS)
-    await bot.set_my_commands(
-        BOT_COMMANDS,
-        scope=BotCommandScopeChatMember(
-            chat_id=settings.ADMIN_CHAT_ID,
-            user_id=settings.ADMIN_USER_ID,
-        ),
-    )
-    logging.info("Список команд Telegram зарегистрирован")
+    await _register_bot_commands()
     logging.info("Планировщик цен запущен: 09:00, 15:00, 21:00 (Europe/Samara)")
     logging.info("База данных инициализирована. Запуск бота...")
     await dp.start_polling(bot)
