@@ -36,6 +36,21 @@ async def get_recent_prices(limit: int = 2) -> list[CrystalPrice]:
         return list(result.scalars().all())
 
 
+async def get_price_history(start, end) -> list[CrystalPrice]:
+    """Return all price snapshots in the half-open UTC interval [start, end)."""
+    async with AsyncSessionLocal() as session:
+        stmt = (
+            select(CrystalPrice)
+            .where(
+                CrystalPrice.timestamp >= to_utc_naive(start),
+                CrystalPrice.timestamp < to_utc_naive(end),
+            )
+            .order_by(CrystalPrice.timestamp.asc(), CrystalPrice.id.asc())
+        )
+        result = await session.execute(stmt)
+        return list(result.scalars().all())
+
+
 async def is_price_outdated() -> bool:
     """Проверяет, устарели ли данные о ценах (старше 6 часов)."""
     last_price = await get_last_price()

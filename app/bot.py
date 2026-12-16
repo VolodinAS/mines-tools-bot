@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
-from aiogram.types import BotCommand, Message
+from aiogram.types import BotCommand, BufferedInputFile, InputMediaPhoto, Message
 
 from app.config import CRYSTAL_NAMES, settings
 from app.database import (
@@ -13,6 +13,7 @@ from app.database import (
     get_history_start,
     get_last_price,
     get_max_prices,
+    get_price_history,
     get_recent_prices,
     init_db,
     is_price_outdated,
@@ -23,6 +24,7 @@ from app.database import (
 from app.mines_api import mines_api
 from app.price_periods import SAMARA_TZ, get_period_bounds
 from app.price_reporting import calculate_deltas, format_price_lines, snapshot_to_dict
+from app.price_charts import build_all_price_charts
 
 
 logging.basicConfig(
@@ -42,6 +44,15 @@ MAX_PRICE_COMMANDS = {
     "max_prev_month": ("previous_month", "предыдущий месяц"),
 }
 
+CHART_COMMANDS = {
+    "chart_today": ("today", "сегодня"),
+    "chart_week": ("week", "текущую неделю"),
+    "chart_month": ("month", "текущий месяц"),
+    "chart_yesterday": ("yesterday", "предыдущий день"),
+    "chart_prev_week": ("previous_week", "предыдущую неделю"),
+    "chart_prev_month": ("previous_month", "предыдущий месяц"),
+}
+
 BOT_COMMANDS = [
     BotCommand(command="start", description="Проверить состояние бота"),
     BotCommand(command="get_crystal_price", description="Получить текущие цены"),
@@ -55,6 +66,12 @@ BOT_COMMANDS = [
     BotCommand(command="set_history_start", description="Установить начало истории"),
     BotCommand(command="get_history_start", description="Показать начало истории"),
     BotCommand(command="reset_history_start", description="Сбросить начало истории"),
+    BotCommand(command="chart_today", description="График цен за сегодня"),
+    BotCommand(command="chart_week", description="График цен за текущую неделю"),
+    BotCommand(command="chart_month", description="График цен за текущий месяц"),
+    BotCommand(command="chart_yesterday", description="График цен за предыдущий день"),
+    BotCommand(command="chart_prev_week", description="График цен за предыдущую неделю"),
+    BotCommand(command="chart_prev_month", description="График цен за предыдущий месяц"),
 ]
 
 
@@ -92,6 +109,39 @@ def _register_max_price_handlers() -> None:
 
 
 _register_max_price_handlers()
+
+
+async def _send_price_charts(message: Message, period: str, period_name: str) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+
+    start, end = get_period_bounds(period)
+    rows = await get_price_history(start, end)
+    if not rows:
+        await message.answer(f"📊 За период «{period_name}» сохранённых цен нет.")
+        return
+
+    charts = build_all_price_charts(rows, period_name)
+    media = [
+        InputMediaPhoto(
+            media=BufferedInputFile(stream.getvalue(), filename=f"{color}_{period}.png"),
+            caption=f"💎 {CRYSTAL_NAMES.get(color, color.capitalize())} — {period_name}",
+        )
+        for color, stream in charts
+    ]
+    await message.bot.send_media_group(chat_id=message.chat.id, media=media)
+
+
+def _register_chart_handlers() -> None:
+    for command, (period, period_name) in CHART_COMMANDS.items():
+        async def handler(message: Message, p=period, n=period_name) -> None:
+            await _send_price_charts(message, p, n)
+
+        dp.message.register(handler, Command(command))
+
+
+_register_chart_handlers()
 
 
 @dp.message(Command("max_all_time"))

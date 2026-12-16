@@ -13,6 +13,7 @@ Telegram-бот на Python для мониторинга цен на крист
 - `app/models.py` — модель `CrystalPrice`: timestamp и шесть цен (`green`, `blue`, `red`, `violet`, `white`, `cyan`).
 - `app/scheduler.py` — задача `check_prices_task` по cron `0 9,15,21 * * *` в часовом поясе `Europe/Samara`; сравнивает текущие и предыдущие цены, отправляет уведомление о росте и сохраняет снимок.
 - `app/price_periods.py` — расчёт календарных интервалов по времени `Europe/Samara` и перевод границ в UTC для SQLite.
+- `app/price_charts.py` — построение PNG-графиков динамики цен в headless-режиме для Telegram.
 - `data/mines.db` — локальное хранилище SQLite; в Docker монтируется в `/app/data`.
 - `Dockerfile` / `docker-compose.yml` — запуск контейнера `mines-bot`, установка Poetry-зависимостей и постоянный volume для `data`.
 - `.github/workflows/deploy.yml` — CI/CD-деплой; изменения workflow проверять отдельно перед публикацией.
@@ -29,6 +30,8 @@ Telegram-бот на Python для мониторинга цен на крист
 ## Команды максимальных цен
 
 Команды `/max_today`, `/max_week`, `/max_month`, `/max_yesterday`, `/max_prev_week`, `/max_prev_month` и `/max_all_time` показывают максимальную цену отдельно по каждому кристаллу. Они используют только сохранённые снимки SQLite и не обращаются к Mines API. Все команды зарегистрированы в меню Telegram при запуске бота.
+
+Команды `/chart_today`, `/chart_week`, `/chart_month`, `/chart_yesterday`, `/chart_prev_week` и `/chart_prev_month` отправляют альбом из шести графиков — по одному на каждый кристалл. Графики строятся только по снимкам SQLite за выбранный календарный период, не используют API и не учитывают `history_start`.
 
 `/max_all_time` по умолчанию учитывает всю доступную историю. Администратор может настроить нижнюю границу актуальной истории командами `/set_history_start YYYY-MM-DD`, `/get_history_start` и `/reset_history_start`. Настройка хранится в таблице `bot_settings`; сброс удаляет ограничение. Административные команды авторизуются по `ADMIN_USER_ID`, а `ADMIN_CHAT_ID` остаётся адресатом плановых уведомлений.
 
