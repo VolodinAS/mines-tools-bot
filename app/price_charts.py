@@ -6,6 +6,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as patheffects
 
 from app.config import CRYSTAL_NAMES
 from app.price_periods import SAMARA_TZ
@@ -54,8 +55,8 @@ def build_all_price_charts(snapshot_rows, period_name: str) -> list[tuple[str, B
 
 
 def build_combined_price_chart(snapshot_rows, period_name: str) -> BytesIO:
-    """Build one 2x3 PNG containing the price chart for every crystal."""
-    figure, axes = plt.subplots(2, 3, figsize=(15, 9), dpi=140, squeeze=False)
+    """Build one PNG with all six crystal price lines on one coordinate plane."""
+    figure, axis = plt.subplots(figsize=(16, 8), dpi=140)
     figure.suptitle(f"Динамика цен на кристаллы — {period_name}", fontsize=16)
 
     timestamps = []
@@ -65,24 +66,31 @@ def build_combined_price_chart(snapshot_rows, period_name: str) -> BytesIO:
             timestamp = timestamp.replace(tzinfo=tz.utc)
         timestamps.append(timestamp.astimezone(SAMARA_TZ))
 
-    for axis, color in zip(axes.flat, PRICE_FIELDS):
+    for color in PRICE_FIELDS:
         values = [getattr(row, color) for row in snapshot_rows]
         line_color = CHART_COLORS[color]
-        edge_color = "#333333" if color == "white" else line_color
-        axis.set_facecolor("#eeeeee" if color == "white" else "white")
-        axis.plot(
+        line = axis.plot(
             timestamps,
             values,
             marker="o",
             linewidth=2,
             color=line_color,
-            markeredgecolor=edge_color,
-        )
-        axis.set_title(CRYSTAL_NAMES.get(color, color.capitalize()))
-        axis.set_ylabel("Цена")
-        axis.grid(True, alpha=0.3)
-        axis.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m %H:%M", tz=SAMARA_TZ))
-        axis.tick_params(axis="x", labelrotation=35)
+            markersize=5,
+            markeredgecolor="#333333" if color == "white" else line_color,
+            label=CRYSTAL_NAMES.get(color, color.capitalize()),
+        )[0]
+        if color == "white":
+            line.set_path_effects([
+                patheffects.Stroke(linewidth=4, foreground="#333333"),
+                patheffects.Normal(),
+            ])
+
+    axis.set_xlabel("Время (Самара)")
+    axis.set_ylabel("Цена")
+    axis.grid(True, alpha=0.3)
+    axis.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m %H:%M", tz=SAMARA_TZ))
+    axis.tick_params(axis="x", labelrotation=35)
+    axis.legend(loc="upper center", bbox_to_anchor=(0.5, 1.02), ncol=6, frameon=True)
 
     figure.tight_layout(rect=(0, 0, 1, 0.96))
     output = BytesIO()
