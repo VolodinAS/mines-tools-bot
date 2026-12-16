@@ -36,17 +36,15 @@ async def get_recent_prices(limit: int = 2) -> list[CrystalPrice]:
         return list(result.scalars().all())
 
 
-async def get_price_history(start, end) -> list[CrystalPrice]:
-    """Return all price snapshots in the half-open UTC interval [start, end)."""
+async def get_price_history(start=None, end=None) -> list[CrystalPrice]:
+    """Return price snapshots for an optional half-open UTC interval."""
     async with AsyncSessionLocal() as session:
-        stmt = (
-            select(CrystalPrice)
-            .where(
-                CrystalPrice.timestamp >= to_utc_naive(start),
-                CrystalPrice.timestamp < to_utc_naive(end),
-            )
-            .order_by(CrystalPrice.timestamp.asc(), CrystalPrice.id.asc())
-        )
+        stmt = select(CrystalPrice)
+        if start is not None:
+            stmt = stmt.where(CrystalPrice.timestamp >= to_utc_naive(start))
+        if end is not None:
+            stmt = stmt.where(CrystalPrice.timestamp < to_utc_naive(end))
+        stmt = stmt.order_by(CrystalPrice.timestamp.asc(), CrystalPrice.id.asc())
         result = await session.execute(stmt)
         return list(result.scalars().all())
 

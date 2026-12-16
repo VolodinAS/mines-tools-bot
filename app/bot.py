@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
-from aiogram.types import BotCommand, BufferedInputFile, InputMediaPhoto, Message
+from aiogram.types import BotCommand, BufferedInputFile, Message
 
 from app.config import CRYSTAL_NAMES, settings
 from app.database import (
@@ -24,7 +24,7 @@ from app.database import (
 from app.mines_api import mines_api
 from app.price_periods import SAMARA_TZ, get_period_bounds
 from app.price_reporting import calculate_deltas, format_price_lines, snapshot_to_dict
-from app.price_charts import build_all_price_charts
+from app.price_charts import build_combined_price_chart
 
 
 logging.basicConfig(
@@ -72,6 +72,7 @@ BOT_COMMANDS = [
     BotCommand(command="chart_yesterday", description="График цен за предыдущий день"),
     BotCommand(command="chart_prev_week", description="График цен за предыдущую неделю"),
     BotCommand(command="chart_prev_month", description="График цен за предыдущий месяц"),
+    BotCommand(command="chart_all_time", description="График цен за всё время"),
 ]
 
 
@@ -111,26 +112,29 @@ def _register_max_price_handlers() -> None:
 _register_max_price_handlers()
 
 
-async def _send_price_charts(message: Message, period: str, period_name: str) -> None:
+async def _send_price_charts(message: Message, period: str | None, period_name: str) -> None:
     if not _is_admin(message):
         await message.answer("⛔ Доступ запрещён.")
         return
 
-    start, end = get_period_bounds(period)
+    if period is None:
+        history_start = await get_history_start()
+        start = None
+        if history_start:
+            start = datetime.combine(date.fromisoformat(history_start), time.min, tzinfo=SAMARA_TZ)
+        end = datetime.now(tz.utc)
+    else:
+        start, end = get_period_bounds(period)
     rows = await get_price_history(start, end)
     if not rows:
         await message.answer(f"📊 За период «{period_name}» сохранённых цен нет.")
         return
 
-    charts = build_all_price_charts(rows, period_name)
-    media = [
-        InputMediaPhoto(
-            media=BufferedInputFile(stream.getvalue(), filename=f"{color}_{period}.png"),
-            caption=f"💎 {CRYSTAL_NAMES.get(color, color.capitalize())} — {period_name}",
-        )
-        for color, stream in charts
-    ]
-    await message.bot.send_media_group(chat_id=message.chat.id, media=media)
+    chart = build_combined_price_chart(rows, period_name)
+    await message.answer_photo(
+        BufferedInputFile(chart.getvalue(), filename="crystal_prices.png"),
+        caption=f"📈 Динамика цен — {period_name}",
+    )
 
 
 def _register_chart_handlers() -> None:
@@ -142,6 +146,11 @@ def _register_chart_handlers() -> None:
 
 
 _register_chart_handlers()
+
+
+@dp.message(Command("chart_all_time"))
+async def cmd_chart_all_time(message: Message) -> None:
+    await _send_price_charts(message, None, "всё время")
 
 
 @dp.message(Command("max_all_time"))
