@@ -5,10 +5,17 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import BotCommand, Message
 
 from app.config import CRYSTAL_NAMES, settings
-from app.database import get_last_price, get_max_prices, init_db, is_price_outdated, save_price
+from app.database import (
+    get_all_time_max_prices,
+    get_last_price,
+    get_max_prices,
+    init_db,
+    is_price_outdated,
+    save_price,
+)
 from app.mines_api import mines_api
 from app.price_periods import get_period_bounds
 
@@ -29,6 +36,18 @@ MAX_PRICE_COMMANDS = {
     "max_prev_week": ("previous_week", "предыдущую неделю"),
     "max_prev_month": ("previous_month", "предыдущий месяц"),
 }
+
+BOT_COMMANDS = [
+    BotCommand(command="start", description="Проверить состояние бота"),
+    BotCommand(command="get_crystal_price", description="Получить текущие цены"),
+    BotCommand(command="max_today", description="Максимальные цены за сегодня"),
+    BotCommand(command="max_week", description="Максимальные цены за текущую неделю"),
+    BotCommand(command="max_month", description="Максимальные цены за текущий месяц"),
+    BotCommand(command="max_yesterday", description="Максимальные цены за предыдущий день"),
+    BotCommand(command="max_prev_week", description="Максимальные цены за предыдущую неделю"),
+    BotCommand(command="max_prev_month", description="Максимальные цены за предыдущий месяц"),
+    BotCommand(command="max_all_time", description="Максимальные цены за всё время"),
+]
 
 
 async def _send_max_prices(message: Message, period: str, period_name: str) -> None:
@@ -61,6 +80,27 @@ def _register_max_price_handlers() -> None:
 
 
 _register_max_price_handlers()
+
+
+@dp.message(Command("max_all_time"))
+async def cmd_max_all_time(message: Message) -> None:
+    if message.chat.id != settings.ADMIN_CHAT_ID:
+        await message.answer("⛔ Доступ запрещён.")
+        return
+
+    prices = await get_all_time_max_prices()
+    if prices is None:
+        await message.answer("📊 Сохранённых цен пока нет.")
+        return
+
+    report_lines = [
+        f"💎 {CRYSTAL_NAMES.get(color, color.capitalize())}: {price}"
+        for color, price in prices.items()
+    ]
+    await message.answer(
+        "📈 <b>Максимальные цены за всё время:</b>\n" + "\n".join(report_lines),
+        parse_mode="HTML",
+    )
 
 
 @dp.message(Command("start"))
@@ -138,6 +178,8 @@ async def main() -> None:
     # без этого app.scheduler никогда не загружался и автоматических проверок не было.
     import app.scheduler  # noqa: F401
 
+    await bot.set_my_commands(BOT_COMMANDS)
+    logging.info("Список команд Telegram зарегистрирован")
     logging.info("Планировщик цен запущен: 09:00, 15:00, 21:00 (Europe/Samara)")
     logging.info("База данных инициализирована. Запуск бота...")
     await dp.start_polling(bot)

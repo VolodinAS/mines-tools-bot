@@ -76,3 +76,15 @@ async def get_max_prices(start, end) -> dict[str, int] | None:
     if row.green is None:
         return None
     return {name: int(getattr(row, name)) for name in columns}
+
+
+async def get_all_time_max_prices() -> dict[str, int] | None:
+    """Return per-crystal maxima across every saved price snapshot."""
+    columns = ("green", "blue", "red", "violet", "white", "cyan")
+    async with AsyncSessionLocal() as session:
+        stmt = select(*(func.max(getattr(CrystalPrice, name)).label(name) for name in columns))
+        row = (await session.execute(stmt)).one()
+
+    if row.green is None:
+        return None
+    return {name: int(getattr(row, name)) for name in columns}
