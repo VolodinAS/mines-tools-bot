@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
-from aiogram.types import BotCommand, BufferedInputFile, Message
+from aiogram.types import BotCommand, BotCommandScopeChatMember, BufferedInputFile, Message
 
 from app.config import CRYSTAL_NAMES, settings
 from app.database import (
@@ -34,6 +34,7 @@ logging.basicConfig(
 
 bot = Bot(token=settings.BOT_TOKEN)
 dp = Dispatcher()
+api_update_lock = asyncio.Lock()
 
 MAX_PRICE_COMMANDS = {
     "max_today": ("today", "сегодня"),
@@ -53,7 +54,7 @@ CHART_COMMANDS = {
     "chart_prev_month": ("previous_month", "предыдущий месяц"),
 }
 
-BOT_COMMANDS = [
+PUBLIC_BOT_COMMANDS = [
     BotCommand(command="start", description="Проверить состояние бота"),
     BotCommand(command="get_crystal_price", description="Получить текущие цены"),
     BotCommand(command="max_today", description="Максимальные цены за сегодня"),
@@ -63,9 +64,7 @@ BOT_COMMANDS = [
     BotCommand(command="max_prev_week", description="Максимальные цены за предыдущую неделю"),
     BotCommand(command="max_prev_month", description="Максимальные цены за предыдущий месяц"),
     BotCommand(command="max_all_time", description="Максимальные цены за всё время"),
-    BotCommand(command="set_history_start", description="Установить начало истории"),
     BotCommand(command="get_history_start", description="Показать начало истории"),
-    BotCommand(command="reset_history_start", description="Сбросить начало истории"),
     BotCommand(command="chart_today", description="График цен за сегодня"),
     BotCommand(command="chart_week", description="График цен за текущую неделю"),
     BotCommand(command="chart_month", description="График цен за текущий месяц"),
@@ -75,16 +74,19 @@ BOT_COMMANDS = [
     BotCommand(command="chart_all_time", description="График цен за всё время"),
 ]
 
+ADMIN_ONLY_BOT_COMMANDS = [
+    BotCommand(command="set_history_start", description="Установить начало истории"),
+    BotCommand(command="reset_history_start", description="Сбросить начало истории"),
+]
+
+BOT_COMMANDS = PUBLIC_BOT_COMMANDS + ADMIN_ONLY_BOT_COMMANDS
+
 
 def _is_admin(message: Message) -> bool:
     return bool(message.from_user and message.from_user.id == settings.ADMIN_USER_ID)
 
 
 async def _send_max_prices(message: Message, period: str, period_name: str) -> None:
-    if not _is_admin(message):
-        await message.answer("⛔ Доступ запрещён.")
-        return
-
     start, end = get_period_bounds(period)
     prices = await get_max_prices(start, end)
     if prices is None:
@@ -113,10 +115,6 @@ _register_max_price_handlers()
 
 
 async def _send_price_charts(message: Message, period: str | None, period_name: str) -> None:
-    if not _is_admin(message):
-        await message.answer("⛔ Доступ запрещён.")
-        return
-
     if period is None:
         history_start = await get_history_start()
         start = None
@@ -155,10 +153,6 @@ async def cmd_chart_all_time(message: Message) -> None:
 
 @dp.message(Command("max_all_time"))
 async def cmd_max_all_time(message: Message) -> None:
-    if not _is_admin(message):
-        await message.answer("⛔ Доступ запрещён.")
-        return
-
     history_start = await get_history_start()
     start = None
     if history_start:
@@ -181,29 +175,33 @@ async def cmd_max_all_time(message: Message) -> None:
 @dp.message(Command("start"))
 async def cmd_start(message: Message) -> None:
     """Простая команда для проверки работоспособности бота."""
-    if _is_admin(message):
-        await message.answer(
-            "✅ Бот запущен и следит за ценами на кристаллы по расписанию (09:00, 15:00, 21:00)."
-        )
-    else:
-        await message.answer("⛔ Доступ запрещён.")
+    await message.answer(
+        "✅ Бот следит за ценами на кристаллы по расписанию (09:00, 15:00, 21:00)."
+    )
 
 
 @dp.message(Command("get_crystal_price"))
 async def cmd_get_crystal_price(message: Message) -> None:
     """Получает актуальные цены на кристаллы (из БД или API)."""
-    if not _is_admin(message):
-        await message.answer(" Доступ запрещён.")
-        return
-    
     # Проверяем, нужно ли запрашивать API
     if await is_price_outdated():
-        await message.answer("⏳ Данные устарели, запрашиваю API...")
-        previous_obj = await get_last_price()
-        current_prices = await mines_api.get_crystal_prices()
-        deltas = calculate_deltas(current_prices, snapshot_to_dict(previous_obj))
-        await save_price(current_prices)
-        last_update_time = datetime.now(tz.utc)
+        async with api_update_lock:
+            if await is_price_outdated():
+                await message.answer("⏳ Данные устарели, запрашиваю API...")
+                previous_obj = await get_last_price()
+                current_prices = await mines_api.get_crystal_prices()
+                deltas = calculate_deltas(current_prices, snapshot_to_dict(previous_obj))
+                await save_price(current_prices)
+                last_update_time = datetime.now(tz.utc)
+            else:
+                recent_prices = await get_recent_prices(2)
+                current_prices_obj = recent_prices[0]
+                current_prices = snapshot_to_dict(current_prices_obj)
+                deltas = calculate_deltas(
+                    current_prices,
+                    snapshot_to_dict(recent_prices[1]) if len(recent_prices) > 1 else None,
+                )
+                last_update_time = current_prices_obj.timestamp
     else:
         recent_prices = await get_recent_prices(2)
         current_prices_obj = recent_prices[0]
@@ -250,10 +248,6 @@ async def cmd_set_history_start(message: Message) -> None:
 
 @dp.message(Command("get_history_start"))
 async def cmd_get_history_start(message: Message) -> None:
-    if not _is_admin(message):
-        await message.answer("⛔ Доступ запрещён.")
-        return
-
     value = await get_history_start()
     if value is None:
         await message.answer("📅 Ограничение истории не установлено. Учитывается вся доступная история.")
@@ -294,7 +288,14 @@ async def main() -> None:
     # без этого app.scheduler никогда не загружался и автоматических проверок не было.
     import app.scheduler  # noqa: F401
 
-    await bot.set_my_commands(BOT_COMMANDS)
+    await bot.set_my_commands(PUBLIC_BOT_COMMANDS)
+    await bot.set_my_commands(
+        BOT_COMMANDS,
+        scope=BotCommandScopeChatMember(
+            chat_id=settings.ADMIN_CHAT_ID,
+            user_id=settings.ADMIN_USER_ID,
+        ),
+    )
     logging.info("Список команд Telegram зарегистрирован")
     logging.info("Планировщик цен запущен: 09:00, 15:00, 21:00 (Europe/Samara)")
     logging.info("База данных инициализирована. Запуск бота...")
