@@ -1,11 +1,12 @@
 from datetime import datetime, timezone as tz
+import json
 import logging
 from zoneinfo import ZoneInfo
 
 from aiocron import crontab
 
-from app.bot import bot, settings
-from app.database import get_last_price, save_price
+from app.bot import bot
+from app.database import ensure_notification_settings, get_all_notification_settings, get_last_price, save_price
 from app.mines_api import mines_api
 from app.price_reporting import calculate_deltas, format_price_lines, snapshot_to_dict
 
@@ -32,10 +33,23 @@ async def check_prices_task() -> None:
     # Добавляем время проверки
         msg += f"\n\n <b>Время проверки:</b> {current_time} (Самара)"
     
-        await bot.send_message(settings.ADMIN_CHAT_ID, msg, parse_mode="HTML")
-    
-    # Сохраняем текущие цены в БД для следующей проверки
         await save_price(current_prices)
+
+        for subscriber in await get_all_notification_settings():
+            selected = json.loads(subscriber.selected_crystals)
+            should_notify = subscriber.notification_mode == "all"
+            if subscriber.notification_mode == "special":
+                should_notify = any(
+                    deltas.get(color) is not None and deltas[color] > 0
+                    for color in selected
+                )
+            if not should_notify:
+                continue
+            try:
+                await bot.send_message(subscriber.user_id, msg, parse_mode="HTML")
+            except Exception:
+                logging.exception("Не удалось отправить уведомление пользователю %s", subscriber.user_id)
+
         logging.info("Плановая проверка цен завершена успешно")
     except Exception:
         logging.exception("Ошибка плановой проверки цен")

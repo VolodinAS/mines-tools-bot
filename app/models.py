@@ -30,3 +30,11 @@ class BotSetting(Base):
 
     key: Mapped[str] = mapped_column(primary_key=True)
     value: Mapped[str] = mapped_column()
+
+
+class UserNotificationSetting(Base):
+    __tablename__ = "user_notification_settings"
+
+    user_id: Mapped[int] = mapped_column(primary_key=True)
+    notification_mode: Mapped[str] = mapped_column(default="all")
+    selected_crystals: Mapped[str] = mapped_column(default="[]")

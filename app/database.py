@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone as tz
+import json
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
-from app.models import Base, BotSetting, CrystalPrice
+from app.models import Base, BotSetting, CrystalPrice, UserNotificationSetting
 from app.price_periods import to_utc_naive
 
 
@@ -133,3 +134,37 @@ async def reset_history_start() -> None:
     async with AsyncSessionLocal() as session:
         await session.execute(delete(BotSetting).where(BotSetting.key == "history_start_date"))
         await session.commit()
+
+
+async def ensure_notification_settings(user_id: int) -> UserNotificationSetting:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(UserNotificationSetting, user_id)
+        if setting is None:
+            setting = UserNotificationSetting(user_id=user_id)
+            session.add(setting)
+            await session.commit()
+            await session.refresh(setting)
+        return setting
+
+
+async def get_notification_settings(user_id: int) -> UserNotificationSetting:
+    return await ensure_notification_settings(user_id)
+
+
+async def update_notification_settings(
+    user_id: int, mode: str, selected_crystals: list[str]
+) -> None:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(UserNotificationSetting, user_id)
+        if setting is None:
+            setting = UserNotificationSetting(user_id=user_id)
+            session.add(setting)
+        setting.notification_mode = mode
+        setting.selected_crystals = json.dumps(selected_crystals, ensure_ascii=False)
+        await session.commit()
+
+
+async def get_all_notification_settings() -> list[UserNotificationSetting]:
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(select(UserNotificationSetting))
+        return list(result.scalars().all())

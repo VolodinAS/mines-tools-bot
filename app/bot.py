@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from datetime import date, datetime, time, timezone as tz
 from zoneinfo import ZoneInfo
@@ -10,6 +11,9 @@ from aiogram.types import (
     BotCommandScopeChat,
     BotCommandScopeChatMember,
     BufferedInputFile,
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Message,
 )
 
@@ -21,11 +25,14 @@ from app.database import (
     get_max_prices,
     get_price_history,
     get_recent_prices,
+    ensure_notification_settings,
+    get_notification_settings,
     init_db,
     is_price_outdated,
     reset_history_start,
     save_price,
     set_history_start,
+    update_notification_settings,
 )
 from app.mines_api import mines_api
 from app.price_periods import SAMARA_TZ, get_period_bounds
@@ -71,6 +78,7 @@ PUBLIC_BOT_COMMANDS = [
     BotCommand(command="max_prev_month", description="Максимальные цены за предыдущий месяц"),
     BotCommand(command="max_all_time", description="Максимальные цены за всё время"),
     BotCommand(command="get_history_start", description="Показать начало истории"),
+    BotCommand(command="settings", description="Настройки уведомлений"),
     BotCommand(command="chart_today", description="График цен за сегодня"),
     BotCommand(command="chart_week", description="График цен за текущую неделю"),
     BotCommand(command="chart_month", description="График цен за текущий месяц"),
@@ -90,6 +98,49 @@ BOT_COMMANDS = PUBLIC_BOT_COMMANDS + ADMIN_ONLY_BOT_COMMANDS
 
 def _is_admin(message: Message) -> bool:
     return bool(message.from_user and message.from_user.id == settings.ADMIN_USER_ID)
+
+
+CRYSTAL_LABELS = {
+    "green": "🟢 Зеленый",
+    "blue": "🔵 Синий",
+    "red": "🔴 Красный",
+    "violet": "🟣 Фиолетовый",
+    "white": "⚪ Белый",
+    "cyan": "🩵 Голубой",
+}
+
+
+def _settings_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔔 Оповещения", callback_data="settings:notifications")],
+    ])
+
+
+def _notifications_keyboard(mode: str, selected: list[str]) -> InlineKeyboardMarkup:
+    def mark(value: str) -> str:
+        return "✅ " if mode == value else "⬜ "
+
+    rows = [
+        [InlineKeyboardButton(text=mark("all") + "Любые изменения", callback_data="notify:mode:all")],
+        [InlineKeyboardButton(text=mark("none") + "Не оповещать", callback_data="notify:mode:none")],
+        [InlineKeyboardButton(text=mark("special") + "Особые изменения", callback_data="notify:mode:special")],
+    ]
+    if mode == "special":
+        for color, label in CRYSTAL_LABELS.items():
+            prefix = "✅ " if color in selected else "⬜ "
+            rows.append([InlineKeyboardButton(text=prefix + label, callback_data=f"notify:toggle:{color}")])
+        rows.append([InlineKeyboardButton(text="↩️ Назад", callback_data="settings:back")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _show_notifications(target, user_id: int) -> None:
+    setting = await get_notification_settings(user_id)
+    selected = json.loads(setting.selected_crystals)
+    text = "🔔 <b>Оповещения</b>\n\nВыберите режим уведомлений."
+    if setting.notification_mode == "special":
+        names = ", ".join(CRYSTAL_LABELS[color] for color in selected) or "кристаллы не выбраны"
+        text += f"\n\nРост выбранных: {names}"
+    await target.edit_text(text, reply_markup=_notifications_keyboard(setting.notification_mode, selected), parse_mode="HTML")
 
 
 async def _register_bot_commands() -> None:
@@ -199,9 +250,66 @@ async def cmd_max_all_time(message: Message) -> None:
 @dp.message(Command("start"))
 async def cmd_start(message: Message) -> None:
     """Простая команда для проверки работоспособности бота."""
+    if message.from_user:
+        await ensure_notification_settings(message.from_user.id)
     await message.answer(
         "✅ Бот следит за ценами на кристаллы по расписанию (09:00, 15:00, 21:00)."
     )
+
+
+@dp.message(Command("settings"))
+async def cmd_settings(message: Message) -> None:
+    if not message.from_user:
+        return
+    await ensure_notification_settings(message.from_user.id)
+    await message.answer("⚙️ <b>Настройки</b>", reply_markup=_settings_keyboard(), parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "settings:notifications")
+async def callback_notifications(query: CallbackQuery) -> None:
+    if query.from_user is None or query.message is None:
+        return
+    await query.answer()
+    await _show_notifications(query.message, query.from_user.id)
+
+
+@dp.callback_query(lambda query: query.data == "settings:back")
+async def callback_settings_back(query: CallbackQuery) -> None:
+    if query.message is None:
+        return
+    await query.answer()
+    await query.message.edit_text("⚙️ <b>Настройки</b>", reply_markup=_settings_keyboard(), parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("notify:mode:"))
+async def callback_notification_mode(query: CallbackQuery) -> None:
+    if query.from_user is None or query.message is None or query.data is None:
+        return
+    mode = query.data.rsplit(":", 1)[1]
+    setting = await get_notification_settings(query.from_user.id)
+    selected = json.loads(setting.selected_crystals)
+    await update_notification_settings(query.from_user.id, mode, selected)
+    await query.answer("Настройки сохранены")
+    await _show_notifications(query.message, query.from_user.id)
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("notify:toggle:"))
+async def callback_notification_crystal(query: CallbackQuery) -> None:
+    if query.from_user is None or query.message is None or query.data is None:
+        return
+    color = query.data.rsplit(":", 1)[1]
+    if color not in CRYSTAL_LABELS:
+        await query.answer("Неизвестный кристалл", show_alert=True)
+        return
+    setting = await get_notification_settings(query.from_user.id)
+    selected = json.loads(setting.selected_crystals)
+    if color in selected:
+        selected.remove(color)
+    else:
+        selected.append(color)
+    await update_notification_settings(query.from_user.id, "special", selected)
+    await query.answer("Выбор сохранён")
+    await _show_notifications(query.message, query.from_user.id)
 
 
 @dp.message(Command("get_crystal_price"))
@@ -305,6 +413,7 @@ async def check_prices_on_startup() -> None:
 async def main() -> None:
     """Инициализация БД, проверка цен и запуск polling."""
     await init_db()
+    await ensure_notification_settings(settings.ADMIN_USER_ID)
     await check_prices_on_startup()
 
     # Импортируем планировщик после создания bot/dispatcher и внутри работающего
