@@ -13,6 +13,7 @@ from app.database import (
     get_history_start,
     get_last_price,
     get_max_prices,
+    get_recent_prices,
     init_db,
     is_price_outdated,
     reset_history_start,
@@ -21,6 +22,7 @@ from app.database import (
 )
 from app.mines_api import mines_api
 from app.price_periods import SAMARA_TZ, get_period_bounds
+from app.price_reporting import calculate_deltas, format_price_lines, snapshot_to_dict
 
 
 logging.basicConfig(
@@ -138,19 +140,16 @@ async def cmd_get_crystal_price(message: Message) -> None:
     # Проверяем, нужно ли запрашивать API
     if await is_price_outdated():
         await message.answer("⏳ Данные устарели, запрашиваю API...")
+        previous_obj = await get_last_price()
         current_prices = await mines_api.get_crystal_prices()
+        deltas = calculate_deltas(current_prices, snapshot_to_dict(previous_obj))
         await save_price(current_prices)
         last_update_time = datetime.now(tz.utc)
     else:
-        current_prices_obj = await get_last_price()
-        current_prices = {
-            "green": current_prices_obj.green,
-            "blue": current_prices_obj.blue,
-            "red": current_prices_obj.red,
-            "violet": current_prices_obj.violet,
-            "white": current_prices_obj.white,
-            "cyan": current_prices_obj.cyan,
-        }
+        recent_prices = await get_recent_prices(2)
+        current_prices_obj = recent_prices[0]
+        current_prices = snapshot_to_dict(current_prices_obj)
+        deltas = calculate_deltas(current_prices, snapshot_to_dict(recent_prices[1]) if len(recent_prices) > 1 else None)
         last_update_time = current_prices_obj.timestamp
     
     # Форматируем время в читаемый вид (UTC+4 для Самары)
@@ -158,10 +157,7 @@ async def cmd_get_crystal_price(message: Message) -> None:
     formatted_time = last_update_time.astimezone(samara_tz).strftime("%d.%m.%Y %H:%M:%S")
     
     # Формируем сообщение с русскими названиями
-    report_lines = []
-    for color, price in current_prices.items():
-        russian_name = CRYSTAL_NAMES.get(color, color.capitalize())
-        report_lines.append(f"💎 {russian_name}: {price}")
+    report_lines = format_price_lines(current_prices, deltas)
     
     msg = f"📊 <b>Текущие цены на кристаллы:</b>\n"
     msg += "\n".join(report_lines)

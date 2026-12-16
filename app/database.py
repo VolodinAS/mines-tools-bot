@@ -28,6 +28,14 @@ async def get_last_price() -> CrystalPrice | None:
         return result.scalar_one_or_none()
 
 
+async def get_recent_prices(limit: int = 2) -> list[CrystalPrice]:
+    """Return the newest price snapshots, newest first."""
+    async with AsyncSessionLocal() as session:
+        stmt = select(CrystalPrice).order_by(CrystalPrice.timestamp.desc()).limit(limit)
+        result = await session.execute(stmt)
+        return list(result.scalars().all())
+
+
 async def is_price_outdated() -> bool:
     """Проверяет, устарели ли данные о ценах (старше 6 часов)."""
     last_price = await get_last_price()
