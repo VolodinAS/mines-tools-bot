@@ -12,6 +12,7 @@ Telegram-бот на Python для мониторинга цен на крист
 - `app/database.py` — асинхронный SQLAlchemy engine/session; чтение последней цены, проверка устаревания и сохранение нового снимка. Данные старше 6 часов считаются устаревшими.
 - `app/models.py` — модель `CrystalPrice`: timestamp и шесть цен (`green`, `blue`, `red`, `violet`, `white`, `cyan`).
 - `app/scheduler.py` — задача `check_prices_task` по cron `0 9,15,21 * * *` в часовом поясе `Europe/Samara`; сравнивает текущие и предыдущие цены, отправляет уведомление о росте и сохраняет снимок.
+- `app/price_periods.py` — расчёт календарных интервалов по времени `Europe/Samara` и перевод границ в UTC для SQLite.
 - `data/mines.db` — локальное хранилище SQLite; в Docker монтируется в `/app/data`.
 - `Dockerfile` / `docker-compose.yml` — запуск контейнера `mines-bot`, установка Poetry-зависимостей и постоянный volume для `data`.
 - `.github/workflows/deploy.yml` — CI/CD-деплой; изменения workflow проверять отдельно перед публикацией.
@@ -22,6 +23,12 @@ Telegram-бот на Python для мониторинга цен на крист
 2. При устаревших данных вызываются `mines_api.get_crystal_prices()` и `database.save_price()`.
 3. `/get_crystal_price` отдаёт данные из БД либо сначала обновляет их через API.
 4. `scheduler.check_prices_task()` выполняет плановые проверки, сравнивает цены с последней записью и отправляет HTML-сообщение администратору.
+
+## Команды максимальных цен
+
+Команды `/max_today`, `/max_week`, `/max_month`, `/max_yesterday`, `/max_prev_week` и `/max_prev_month` показывают максимальную цену отдельно по каждому кристаллу. Они используют только сохранённые снимки SQLite и не обращаются к Mines API.
+
+Текущие периоды заканчиваются текущим моментом, а завершённые периоды используют полуинтервалы `[начало, конец)`. Все границы рассчитываются по `Europe/Samara`; значения в SQLite сравниваются в UTC.
 
 ## Важные правила изменений
 

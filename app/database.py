@@ -1,10 +1,11 @@
 from datetime import datetime, timedelta, timezone as tz
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
 from app.models import Base, CrystalPrice
+from app.price_periods import to_utc_naive
 
 
 engine = create_async_engine(settings.database_url, echo=False)
@@ -57,3 +58,21 @@ async def save_price(prices: dict[str, int]) -> None:
         )
         session.add(new_price)
         await session.commit()
+
+
+async def get_max_prices(start, end) -> dict[str, int] | None:
+    """Return per-crystal maxima for the half-open UTC interval [start, end)."""
+    columns = ("green", "blue", "red", "violet", "white", "cyan")
+    start_utc = to_utc_naive(start)
+    end_utc = to_utc_naive(end)
+
+    async with AsyncSessionLocal() as session:
+        stmt = select(*(func.max(getattr(CrystalPrice, name)).label(name) for name in columns)).where(
+            CrystalPrice.timestamp >= start_utc,
+            CrystalPrice.timestamp < end_utc,
+        )
+        row = (await session.execute(stmt)).one()
+
+    if row.green is None:
+        return None
+    return {name: int(getattr(row, name)) for name in columns}

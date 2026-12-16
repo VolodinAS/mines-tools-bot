@@ -8,8 +8,9 @@ from aiogram.filters import Command
 from aiogram.types import Message
 
 from app.config import CRYSTAL_NAMES, settings
-from app.database import get_last_price, init_db, is_price_outdated, save_price
+from app.database import get_last_price, get_max_prices, init_db, is_price_outdated, save_price
 from app.mines_api import mines_api
+from app.price_periods import get_period_bounds
 
 
 logging.basicConfig(
@@ -19,6 +20,47 @@ logging.basicConfig(
 
 bot = Bot(token=settings.BOT_TOKEN)
 dp = Dispatcher()
+
+MAX_PRICE_COMMANDS = {
+    "max_today": ("today", "сегодня"),
+    "max_week": ("week", "текущую неделю"),
+    "max_month": ("month", "текущий месяц"),
+    "max_yesterday": ("yesterday", "предыдущий день"),
+    "max_prev_week": ("previous_week", "предыдущую неделю"),
+    "max_prev_month": ("previous_month", "предыдущий месяц"),
+}
+
+
+async def _send_max_prices(message: Message, period: str, period_name: str) -> None:
+    if message.chat.id != settings.ADMIN_CHAT_ID:
+        await message.answer("⛔ Доступ запрещён.")
+        return
+
+    start, end = get_period_bounds(period)
+    prices = await get_max_prices(start, end)
+    if prices is None:
+        await message.answer(f"📊 За период «{period_name}» сохранённых цен нет.")
+        return
+
+    report_lines = [
+        f"💎 {CRYSTAL_NAMES.get(color, color.capitalize())}: {price}"
+        for color, price in prices.items()
+    ]
+    await message.answer(
+        f"📈 <b>Максимальные цены за {period_name}:</b>\n" + "\n".join(report_lines),
+        parse_mode="HTML",
+    )
+
+
+def _register_max_price_handlers() -> None:
+    for command, (period, period_name) in MAX_PRICE_COMMANDS.items():
+        async def handler(message: Message, p=period, n=period_name) -> None:
+            await _send_max_prices(message, p, n)
+
+        dp.message.register(handler, Command(command))
+
+
+_register_max_price_handlers()
 
 
 @dp.message(Command("start"))
