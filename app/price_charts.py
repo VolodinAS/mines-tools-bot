@@ -13,12 +13,23 @@ from app.price_periods import SAMARA_TZ
 from app.price_reporting import PRICE_FIELDS
 
 CHART_COLORS = {
-    "green": "#2e9d50",
-    "blue": "#2878b5",
-    "red": "#d94141",
-    "violet": "#8e44ad",
+    # High-contrast palette retaining the semantic crystal colors and improving
+    # separation for deuteranopia.
+    "green": "#00A651",
+    "blue": "#003F8F",
+    "red": "#D55E00",
+    "violet": "#7B2CBF",
     "white": "#f5f5f5",
-    "cyan": "#18b9c9",
+    "cyan": "#00A6D6",
+}
+
+CHART_STYLES = {
+    "green": {"linestyle": "-", "marker": "o"},
+    "blue": {"linestyle": "--", "marker": "s"},
+    "red": {"linestyle": "-.", "marker": "^"},
+    "violet": {"linestyle": ":", "marker": "D"},
+    "white": {"linestyle": "-", "marker": "x"},
+    "cyan": {"linestyle": (0, (6, 2)), "marker": "P"},
 }
 
 
@@ -34,7 +45,7 @@ def build_price_chart(snapshot_rows, color: str, period_name: str) -> BytesIO:
         values.append(getattr(row, color))
 
     figure, axis = plt.subplots(figsize=(10, 5), dpi=140)
-    axis.plot(timestamps, values, marker="o", linewidth=2, color="#2878b5")
+    axis.plot(timestamps, values, linewidth=2, color=CHART_COLORS[color], **CHART_STYLES[color])
     axis.set_title(f"Динамика цены: {CRYSTAL_NAMES.get(color, color)}\n{period_name}")
     axis.set_xlabel("Время (Самара)")
     axis.set_ylabel("Цена")
@@ -72,12 +83,12 @@ def build_combined_price_chart(snapshot_rows, period_name: str) -> BytesIO:
         line = axis.plot(
             timestamps,
             values,
-            marker="o",
             linewidth=2,
             color=line_color,
             markersize=5,
             markeredgecolor="#333333" if color == "white" else line_color,
             label=CRYSTAL_NAMES.get(color, color.capitalize()),
+            **CHART_STYLES[color],
         )[0]
         if color == "white":
             line.set_path_effects([
@@ -90,7 +101,7 @@ def build_combined_price_chart(snapshot_rows, period_name: str) -> BytesIO:
     axis.grid(True, alpha=0.3)
     axis.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m %H:%M", tz=SAMARA_TZ))
     axis.tick_params(axis="x", labelrotation=35)
-    axis.legend(loc="upper center", bbox_to_anchor=(0.5, 1.02), ncol=6, frameon=True)
+    axis.legend(loc="upper center", bbox_to_anchor=(0.5, 1.08), ncol=3, frameon=True)
 
     figure.tight_layout(rect=(0, 0, 1, 0.96))
     output = BytesIO()
