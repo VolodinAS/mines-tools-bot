@@ -1,10 +1,10 @@
 from datetime import datetime, timedelta, timezone as tz
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.config import settings
-from app.models import Base, CrystalPrice
+from app.models import Base, BotSetting, CrystalPrice
 from app.price_periods import to_utc_naive
 
 
@@ -78,13 +78,37 @@ async def get_max_prices(start, end) -> dict[str, int] | None:
     return {name: int(getattr(row, name)) for name in columns}
 
 
-async def get_all_time_max_prices() -> dict[str, int] | None:
-    """Return per-crystal maxima across every saved price snapshot."""
+async def get_all_time_max_prices(start=None) -> dict[str, int] | None:
+    """Return per-crystal maxima, optionally starting at an inclusive datetime."""
     columns = ("green", "blue", "red", "violet", "white", "cyan")
     async with AsyncSessionLocal() as session:
         stmt = select(*(func.max(getattr(CrystalPrice, name)).label(name) for name in columns))
+        if start is not None:
+            stmt = stmt.where(CrystalPrice.timestamp >= to_utc_naive(start))
         row = (await session.execute(stmt)).one()
 
     if row.green is None:
         return None
     return {name: int(getattr(row, name)) for name in columns}
+
+
+async def get_history_start() -> str | None:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, "history_start_date")
+    return setting.value if setting else None
+
+
+async def set_history_start(value: str) -> None:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, "history_start_date")
+        if setting is None:
+            session.add(BotSetting(key="history_start_date", value=value))
+        else:
+            setting.value = value
+        await session.commit()
+
+
+async def reset_history_start() -> None:
+    async with AsyncSessionLocal() as session:
+        await session.execute(delete(BotSetting).where(BotSetting.key == "history_start_date"))
+        await session.commit()

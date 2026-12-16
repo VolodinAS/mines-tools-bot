@@ -23,3 +23,10 @@ class CrystalPrice(Base):
     violet: Mapped[int] = mapped_column(Integer)
     white: Mapped[int] = mapped_column(Integer)
     cyan: Mapped[int] = mapped_column(Integer)
+
+
+class BotSetting(Base):
+    __tablename__ = "bot_settings"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    value: Mapped[str] = mapped_column()

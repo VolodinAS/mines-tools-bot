@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     BOT_TOKEN: str
     ADMIN_CHAT_ID: int
+    ADMIN_USER_ID: int
     MINES_API_TOKEN: str
     DATABASE_URL: str = "sqlite+aiosqlite:////app/data/mines.db"
     API_VERIFY_SSL: bool = True  # <-- ДОБАВЛЕНО: явное объявление переменной

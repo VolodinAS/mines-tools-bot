@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone as tz
+from datetime import date, datetime, time, timezone as tz
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
@@ -10,14 +10,17 @@ from aiogram.types import BotCommand, Message
 from app.config import CRYSTAL_NAMES, settings
 from app.database import (
     get_all_time_max_prices,
+    get_history_start,
     get_last_price,
     get_max_prices,
     init_db,
     is_price_outdated,
+    reset_history_start,
     save_price,
+    set_history_start,
 )
 from app.mines_api import mines_api
-from app.price_periods import get_period_bounds
+from app.price_periods import SAMARA_TZ, get_period_bounds
 
 
 logging.basicConfig(
@@ -47,11 +50,18 @@ BOT_COMMANDS = [
     BotCommand(command="max_prev_week", description="Максимальные цены за предыдущую неделю"),
     BotCommand(command="max_prev_month", description="Максимальные цены за предыдущий месяц"),
     BotCommand(command="max_all_time", description="Максимальные цены за всё время"),
+    BotCommand(command="set_history_start", description="Установить начало истории"),
+    BotCommand(command="get_history_start", description="Показать начало истории"),
+    BotCommand(command="reset_history_start", description="Сбросить начало истории"),
 ]
 
 
+def _is_admin(message: Message) -> bool:
+    return bool(message.from_user and message.from_user.id == settings.ADMIN_USER_ID)
+
+
 async def _send_max_prices(message: Message, period: str, period_name: str) -> None:
-    if message.chat.id != settings.ADMIN_CHAT_ID:
+    if not _is_admin(message):
         await message.answer("⛔ Доступ запрещён.")
         return
 
@@ -84,11 +94,15 @@ _register_max_price_handlers()
 
 @dp.message(Command("max_all_time"))
 async def cmd_max_all_time(message: Message) -> None:
-    if message.chat.id != settings.ADMIN_CHAT_ID:
+    if not _is_admin(message):
         await message.answer("⛔ Доступ запрещён.")
         return
 
-    prices = await get_all_time_max_prices()
+    history_start = await get_history_start()
+    start = None
+    if history_start:
+        start = datetime.combine(date.fromisoformat(history_start), time.min, tzinfo=SAMARA_TZ)
+    prices = await get_all_time_max_prices(start)
     if prices is None:
         await message.answer("📊 Сохранённых цен пока нет.")
         return
@@ -106,7 +120,7 @@ async def cmd_max_all_time(message: Message) -> None:
 @dp.message(Command("start"))
 async def cmd_start(message: Message) -> None:
     """Простая команда для проверки работоспособности бота."""
-    if message.chat.id == settings.ADMIN_CHAT_ID:
+    if _is_admin(message):
         await message.answer(
             "✅ Бот запущен и следит за ценами на кристаллы по расписанию (09:00, 15:00, 21:00)."
         )
@@ -117,7 +131,7 @@ async def cmd_start(message: Message) -> None:
 @dp.message(Command("get_crystal_price"))
 async def cmd_get_crystal_price(message: Message) -> None:
     """Получает актуальные цены на кристаллы (из БД или API)."""
-    if message.chat.id != settings.ADMIN_CHAT_ID:
+    if not _is_admin(message):
         await message.answer(" Доступ запрещён.")
         return
     
@@ -154,6 +168,53 @@ async def cmd_get_crystal_price(message: Message) -> None:
     msg += f"\n\n🕐 <b>Последнее обновление:</b> {formatted_time} (Самара)"
     
     await message.answer(msg, parse_mode="HTML")
+
+
+@dp.message(Command("set_history_start"))
+async def cmd_set_history_start(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2:
+        await message.answer("Формат: /set_history_start YYYY-MM-DD")
+        return
+    try:
+        selected = date.fromisoformat(parts[1].strip())
+    except ValueError:
+        await message.answer("Некорректная дата. Используйте формат YYYY-MM-DD.")
+        return
+    if selected > datetime.now(SAMARA_TZ).date():
+        await message.answer("Дата начала истории не может быть в будущем.")
+        return
+
+    await set_history_start(selected.isoformat())
+    await message.answer(f"✅ История цен теперь учитывается с {selected:%d.%m.%Y} (Самара).")
+
+
+@dp.message(Command("get_history_start"))
+async def cmd_get_history_start(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+
+    value = await get_history_start()
+    if value is None:
+        await message.answer("📅 Ограничение истории не установлено. Учитывается вся доступная история.")
+    else:
+        selected = date.fromisoformat(value)
+        await message.answer(f"📅 История цен учитывается с {selected:%d.%m.%Y} 00:00 (Самара).")
+
+
+@dp.message(Command("reset_history_start"))
+async def cmd_reset_history_start(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+
+    await reset_history_start()
+    await message.answer("✅ Ограничение сброшено. Теперь учитывается вся доступная история.")
 
 
 async def check_prices_on_startup() -> None:
