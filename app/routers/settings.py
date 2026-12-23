@@ -3,6 +3,7 @@ import logging
 
 from aiogram import Router
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -92,9 +93,10 @@ async def _show_notifications(target, user_id: int, command_message_id: int = 0)
 
 
 @router.message(Command("settings"))
-async def cmd_settings(message: Message) -> None:
+async def cmd_settings(message: Message, state: FSMContext) -> None:
     if not message.from_user:
         return
+    await state.clear()
     await ensure_notification_settings(message.from_user.id)
     is_admin = message.from_user.id == settings.ADMIN_USER_ID
     # Telegram сохраняет связь с командой при редактировании карточки и смене FSM.
@@ -178,8 +180,15 @@ async def callback_settings_close(query: CallbackQuery) -> None:
 async def callback_notification_mode(query: CallbackQuery) -> None:
     if query.from_user is None or query.message is None or query.data is None:
         return
-    _, _, mode, command_id = query.data.split(":", 3)
+    parts = query.data.split(":")
+    if len(parts) != 4 or parts[2] not in {"all", "none", "special"} or not parts[3].isdigit():
+        await query.answer("Откройте /settings заново.", show_alert=True)
+        return
+    _, _, mode, command_id = parts
     setting = await get_notification_settings(query.from_user.id)
+    if setting.notification_mode == mode:
+        await query.answer("Этот режим уже выбран")
+        return
     selected = json.loads(setting.selected_crystals)
     await update_notification_settings(query.from_user.id, mode, selected)
     await query.answer("Настройки сохранены")
@@ -190,7 +199,11 @@ async def callback_notification_mode(query: CallbackQuery) -> None:
 async def callback_notification_crystal(query: CallbackQuery) -> None:
     if query.from_user is None or query.message is None or query.data is None:
         return
-    _, _, color, command_id = query.data.split(":", 3)
+    parts = query.data.split(":")
+    if len(parts) != 4 or not parts[3].isdigit():
+        await query.answer("Откройте /settings заново.", show_alert=True)
+        return
+    _, _, color, command_id = parts
     if color not in CRYSTAL_LABELS:
         await query.answer("Неизвестный кристалл", show_alert=True)
         return

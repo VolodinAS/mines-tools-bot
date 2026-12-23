@@ -17,6 +17,25 @@ from app.routers.schedule_ui import (
 router = Router(name=__name__)
 
 
+async def _expired_draft(query: CallbackQuery, state: FSMContext) -> bool:
+    action = query.data or ""
+    if not action.startswith("schedule_wizard:") or action in {
+        "schedule_wizard:start", "schedule_wizard:default"
+    }:
+        return False
+    data = await state.get_data()
+    return (
+        query.message is None
+        or data.get("ui_message_id") != query.message.message_id
+        or not {"mode", "times", "intervals"}.issubset(data)
+    )
+
+
+@router.callback_query(_expired_draft)
+async def expired_schedule(query: CallbackQuery) -> None:
+    await query.answer("Черновик устарел. Откройте настройки заново.", show_alert=True)
+
+
 @router.callback_query(lambda query: query.data == "settings:schedule")
 async def callback_schedule_settings(query: CallbackQuery, state: FSMContext) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
@@ -171,10 +190,6 @@ async def callback_schedule_wizard_drop_interval(query: CallbackQuery, state: FS
 async def callback_schedule_wizard_back_draft(query: CallbackQuery, state: FSMContext) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
         await query.answer("Доступ запрещён", show_alert=True)
-        return
-    data = await state.get_data()
-    if "mode" not in data or data.get("ui_message_id") != query.message.message_id:
-        await query.answer("Черновик устарел. Откройте настройки заново.", show_alert=True)
         return
     await state.set_state(None)
     await query.answer()

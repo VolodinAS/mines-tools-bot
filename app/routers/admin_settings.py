@@ -132,6 +132,8 @@ async def bot_settings_receive_history_date(message: Message, state: FSMContext)
             [InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel")],
         ]
     )
+    await state.update_data(history_date=selected.isoformat())
+    await state.set_state(None)
     await edit_state_message(
         state,
         f"Установить начало истории с <b>{selected:%d.%m.%Y}</b> (Самара)?",
@@ -146,6 +148,10 @@ async def callback_bot_settings_history_save(query: CallbackQuery, state: FSMCon
         await query.answer("Доступ запрещён", show_alert=True)
         return
     value = query.data.rsplit(":", 1)[1]
+    data = await state.get_data()
+    if data.get("history_date") != value or data.get("ui_message_id") != query.message.message_id:
+        await query.answer("Подтверждение устарело. Выберите дату заново.", show_alert=True)
+        return
     await set_history_start(value)
     await state.clear()
     await query.answer("Дата сохранена")
@@ -156,6 +162,9 @@ async def callback_bot_settings_history_save(query: CallbackQuery, state: FSMCon
 async def callback_bot_settings_history_reset(query: CallbackQuery) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
         await query.answer("Доступ запрещён", show_alert=True)
+        return
+    if await get_history_start() is None:
+        await query.answer("Уже учитывается вся история")
         return
     await reset_history_start()
     await query.answer("Теперь учитывается вся история")
@@ -222,6 +231,25 @@ async def _save_cache_ttl_from_value(state: FSMContext, value: str) -> None:
     await state.clear()
 
 
+async def _expired_input(query: CallbackQuery, state: FSMContext) -> bool:
+    action = query.data or ""
+    if action not in {"bot_settings:cancel", "bot_settings:ttl_custom"} and not action.startswith(
+        "bot_settings:ttl_preset:"
+    ):
+        return False
+    data = await state.get_data()
+    if query.message is None or data.get("ui_message_id") != query.message.message_id:
+        return True
+    if action == "bot_settings:cancel":
+        return "mode" in data
+    return await state.get_state() != BotSettingsWizard.waiting_for_cache_ttl.state
+
+
+@router.callback_query(_expired_input)
+async def expired_input(query: CallbackQuery) -> None:
+    await query.answer("Эта кнопка устарела. Откройте настройки заново.", show_alert=True)
+
+
 @router.callback_query(lambda query: query.data and query.data.startswith("bot_settings:ttl_preset:"))
 async def callback_bot_settings_ttl_preset(query: CallbackQuery, state: FSMContext) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
@@ -229,7 +257,6 @@ async def callback_bot_settings_ttl_preset(query: CallbackQuery, state: FSMConte
         return
     value = query.data.rsplit(":", 1)[1]
     await query.answer()
-    await state.update_data(ui_chat_id=query.message.chat.id, ui_message_id=query.message.message_id)
     await _save_cache_ttl_from_value(state, value)
 
 
@@ -264,6 +291,9 @@ async def bot_settings_receive_cache_ttl(message: Message, state: FSMContext) ->
 async def callback_bot_settings_ttl_off(query: CallbackQuery) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
         await query.answer("Доступ запрещён", show_alert=True)
+        return
+    if await get_price_cache_ttl_seconds() == 0:
+        await query.answer("Кеш уже отключён")
         return
     await set_price_cache_ttl_seconds(0)
     await query.answer("Кеш отключён")
