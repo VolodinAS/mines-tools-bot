@@ -65,6 +65,11 @@ class ScheduleWizard(StatesGroup):
     waiting_for_interval = State()
 
 
+class BotSettingsWizard(StatesGroup):
+    waiting_for_history_date = State()
+    waiting_for_cache_ttl = State()
+
+
 @dp.startup()
 async def notify_admin_bot_started() -> None:
     """Notify the administrator after polling startup has completed."""
@@ -487,22 +492,200 @@ async def callback_bot_admin_settings(query: CallbackQuery) -> None:
 
 
 @dp.callback_query(lambda query: query.data == "settings:bot_other")
-async def callback_bot_other_settings(query: CallbackQuery) -> None:
+async def callback_bot_other_settings(query: CallbackQuery, state: FSMContext) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
         await query.answer("Доступ запрещён", show_alert=True)
         return
     await query.answer()
+    await state.clear()
+    await query.answer()
+    await _show_bot_other_settings(query.message)
+
+
+async def _show_bot_other_settings(target) -> None:
+    history_start = await get_history_start()
+    ttl_seconds = await get_price_cache_ttl_seconds()
+    if history_start:
+        history_text = f"с {date.fromisoformat(history_start):%d.%m.%Y} 00:00 (Самара)"
+    else:
+        history_text = "вся доступная история"
+    if ttl_seconds == 0:
+        ttl_text = "выключен — каждый запрос цен идёт в API"
+    elif ttl_seconds % 3600 == 0:
+        ttl_text = f"{ttl_seconds // 3600} ч"
+    elif ttl_seconds % 60 == 0:
+        ttl_text = f"{ttl_seconds // 60} мин"
+    else:
+        ttl_text = f"{ttl_seconds} сек"
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📅 Изменить начало истории", callback_data="bot_settings:history")],
+        [InlineKeyboardButton(text="♻️ Учитывать всю историю", callback_data="bot_settings:history_reset")],
+        [InlineKeyboardButton(text="⏱ Изменить срок кеша", callback_data="bot_settings:ttl")],
+        [InlineKeyboardButton(text="🚫 Отключить кеш", callback_data="bot_settings:ttl_off")],
         [InlineKeyboardButton(text="↩️ Назад", callback_data="settings:bot_admin")],
     ])
-    text = (
+    await target.edit_text(
         "🗂 <b>История и срок кеша</b>\n\n"
-        "Эти настройки пока задаются командами:\n"
-        "<code>/set_history_start 2026-01-01</code> — задать начало истории\n"
-        "<code>/reset_history_start</code> — учитывать всю историю\n"
-        "<code>/set_cache_ttl 5h</code> — срок кеша (h/m/s; минимум 1m; 0 отключает)"
+        f"Начало учитываемой истории: <b>{history_text}</b>\n"
+        f"Срок актуальности цен: <b>{ttl_text}</b>\n\n"
+        "Выберите настройку кнопкой ниже.", reply_markup=keyboard, parse_mode="HTML",
     )
-    await query.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "bot_settings:history")
+async def callback_bot_settings_history(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    await state.set_state(BotSettingsWizard.waiting_for_history_date)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel")]])
+    await query.message.answer(
+        "Введите дату начала истории в формате <code>YYYY-MM-DD</code>, например <code>2026-01-01</code>. Будущую дату указать нельзя.",
+        reply_markup=keyboard, parse_mode="HTML",
+    )
+
+
+@dp.message(BotSettingsWizard.waiting_for_history_date)
+async def bot_settings_receive_history_date(message: Message, state: FSMContext) -> None:
+    if not _is_admin(message):
+        await state.clear()
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    try:
+        selected = date.fromisoformat((message.text or "").strip())
+    except ValueError:
+        await message.answer("Дата не распознана. Используйте формат <code>YYYY-MM-DD</code>, например <code>2026-01-01</code>.", parse_mode="HTML")
+        return
+    if selected > datetime.now(SAMARA_TZ).date():
+        await message.answer("Дата не может быть в будущем. Введите другую дату или нажмите «Отмена».")
+        return
+    await state.clear()
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ Сохранить дату", callback_data=f"bot_settings:history_save:{selected.isoformat()}")],
+        [InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel")],
+    ])
+    await message.answer(f"Установить начало истории с <b>{selected:%d.%m.%Y}</b> (Самара)?", reply_markup=keyboard, parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("bot_settings:history_save:"))
+async def callback_bot_settings_history_save(query: CallbackQuery) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    value = query.data.rsplit(":", 1)[1]
+    await set_history_start(value)
+    await query.answer("Дата сохранена")
+    await _show_bot_other_settings(query.message)
+
+
+@dp.callback_query(lambda query: query.data == "bot_settings:history_reset")
+async def callback_bot_settings_history_reset(query: CallbackQuery) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await reset_history_start()
+    await query.answer("Теперь учитывается вся история")
+    await _show_bot_other_settings(query.message)
+
+
+@dp.callback_query(lambda query: query.data == "bot_settings:ttl")
+async def callback_bot_settings_ttl(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    await state.set_state(BotSettingsWizard.waiting_for_cache_ttl)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="1 мин", callback_data="bot_settings:ttl_preset:1m"),
+        InlineKeyboardButton(text="5 мин", callback_data="bot_settings:ttl_preset:5m"),
+        InlineKeyboardButton(text="1 час", callback_data="bot_settings:ttl_preset:1h"),
+    ], [InlineKeyboardButton(text="✍️ Свой срок", callback_data="bot_settings:ttl_custom")], [
+        InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel"),
+    ]])
+    await query.message.edit_text(
+        "⏱ <b>Срок кеша</b>\n\nКак долго считать сохранённые цены актуальными? "
+        "Можно выбрать готовый срок или ввести свой (например, <code>30m</code>). Минимум — 1m.",
+        reply_markup=keyboard, parse_mode="HTML",
+    )
+
+
+async def _save_cache_ttl_from_value(target, value: str) -> None:
+    normalized = value.strip().lower()
+    if normalized == "0":
+        seconds = 0
+    else:
+        import re
+        match = re.fullmatch(r"([1-9][0-9]*)([hms])", normalized)
+        if match is None:
+            await target.answer("Формат не распознан. Примеры: <code>5h</code>, <code>30m</code>. Минимум — 1m.", parse_mode="HTML")
+            return
+        seconds = int(match.group(1)) * {"h": 3600, "m": 60, "s": 1}[match.group(2)]
+        if seconds < 60:
+            await target.answer("Минимальный срок кеша — 1m. Для отключения выберите отдельную кнопку.")
+            return
+    await set_price_cache_ttl_seconds(seconds)
+    if seconds == 0:
+        await target.answer("✅ Кеш отключён. Каждый запрос текущих цен будет обращаться к API.")
+    else:
+        await target.answer(f"✅ Срок кеша сохранён: {normalized}.")
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("bot_settings:ttl_preset:"))
+async def callback_bot_settings_ttl_preset(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    value = query.data.rsplit(":", 1)[1]
+    await _save_cache_ttl_from_value(query.message, value)
+    await state.clear()
+    await _show_bot_other_settings(query.message)
+
+
+@dp.callback_query(lambda query: query.data == "bot_settings:ttl_custom")
+async def callback_bot_settings_ttl_custom(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    await state.set_state(BotSettingsWizard.waiting_for_cache_ttl)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel")]])
+    await query.message.answer("Введите срок: <code>5h</code>, <code>30m</code> или <code>90s</code>. Минимум — <code>1m</code>.", reply_markup=keyboard, parse_mode="HTML")
+
+
+@dp.message(BotSettingsWizard.waiting_for_cache_ttl)
+async def bot_settings_receive_cache_ttl(message: Message, state: FSMContext) -> None:
+    if not _is_admin(message):
+        await state.clear()
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    value = (message.text or "").strip()
+    before = await get_price_cache_ttl_seconds()
+    await _save_cache_ttl_from_value(message, value)
+    after = await get_price_cache_ttl_seconds()
+    if before != after or value.strip() == "0":
+        await state.clear()
+        await _show_bot_other_settings(message)
+
+
+@dp.callback_query(lambda query: query.data == "bot_settings:ttl_off")
+async def callback_bot_settings_ttl_off(query: CallbackQuery) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await set_price_cache_ttl_seconds(0)
+    await query.answer("Кеш отключён")
+    await _show_bot_other_settings(query.message)
+
+
+@dp.callback_query(lambda query: query.data == "bot_settings:cancel")
+async def callback_bot_settings_cancel(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await state.clear()
+    await query.answer("Отменено")
+    await _show_bot_other_settings(query.message)
 
 
 @dp.callback_query(lambda query: query.data == "settings:schedule")
