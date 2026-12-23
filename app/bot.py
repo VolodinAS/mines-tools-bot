@@ -178,6 +178,16 @@ async def _show_schedule_draft(target, state: FSMContext) -> None:
     )
 
 
+async def _edit_state_message(state: FSMContext, text: str, **kwargs) -> None:
+    data = await state.get_data()
+    await bot.edit_message_text(
+        chat_id=data["ui_chat_id"],
+        message_id=data["ui_message_id"],
+        text=text,
+        **kwargs,
+    )
+
+
 async def _schedule_changed() -> None:
     from app.scheduler import notify_schedule_changed
 
@@ -498,7 +508,6 @@ async def callback_bot_other_settings(query: CallbackQuery, state: FSMContext) -
         return
     await query.answer()
     await state.clear()
-    await query.answer()
     await _show_bot_other_settings(query.message)
 
 
@@ -539,8 +548,9 @@ async def callback_bot_settings_history(query: CallbackQuery, state: FSMContext)
         return
     await query.answer()
     await state.set_state(BotSettingsWizard.waiting_for_history_date)
+    await state.update_data(ui_chat_id=query.message.chat.id, ui_message_id=query.message.message_id)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel")]])
-    await query.message.answer(
+    await query.message.edit_text(
         "Введите дату начала истории в формате <code>YYYY-MM-DD</code>, например <code>2026-01-01</code>. Будущую дату указать нельзя.",
         reply_markup=keyboard, parse_mode="HTML",
     )
@@ -555,26 +565,26 @@ async def bot_settings_receive_history_date(message: Message, state: FSMContext)
     try:
         selected = date.fromisoformat((message.text or "").strip())
     except ValueError:
-        await message.answer("Дата не распознана. Используйте формат <code>YYYY-MM-DD</code>, например <code>2026-01-01</code>.", parse_mode="HTML")
+        await _edit_state_message(state, "Дата не распознана. Используйте формат <code>YYYY-MM-DD</code>, например <code>2026-01-01</code>.", parse_mode="HTML")
         return
     if selected > datetime.now(SAMARA_TZ).date():
-        await message.answer("Дата не может быть в будущем. Введите другую дату или нажмите «Отмена».")
+        await _edit_state_message(state, "Дата не может быть в будущем. Введите другую дату или нажмите «Отмена».")
         return
-    await state.clear()
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Сохранить дату", callback_data=f"bot_settings:history_save:{selected.isoformat()}")],
         [InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel")],
     ])
-    await message.answer(f"Установить начало истории с <b>{selected:%d.%m.%Y}</b> (Самара)?", reply_markup=keyboard, parse_mode="HTML")
+    await _edit_state_message(state, f"Установить начало истории с <b>{selected:%d.%m.%Y}</b> (Самара)?", reply_markup=keyboard, parse_mode="HTML")
 
 
 @dp.callback_query(lambda query: query.data and query.data.startswith("bot_settings:history_save:"))
-async def callback_bot_settings_history_save(query: CallbackQuery) -> None:
+async def callback_bot_settings_history_save(query: CallbackQuery, state: FSMContext) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
         await query.answer("Доступ запрещён", show_alert=True)
         return
     value = query.data.rsplit(":", 1)[1]
     await set_history_start(value)
+    await state.clear()
     await query.answer("Дата сохранена")
     await _show_bot_other_settings(query.message)
 
@@ -596,6 +606,7 @@ async def callback_bot_settings_ttl(query: CallbackQuery, state: FSMContext) -> 
         return
     await query.answer()
     await state.set_state(BotSettingsWizard.waiting_for_cache_ttl)
+    await state.update_data(ui_chat_id=query.message.chat.id, ui_message_id=query.message.message_id)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="1 мин", callback_data="bot_settings:ttl_preset:1m"),
         InlineKeyboardButton(text="5 мин", callback_data="bot_settings:ttl_preset:5m"),
@@ -618,17 +629,17 @@ async def _save_cache_ttl_from_value(target, value: str) -> None:
         import re
         match = re.fullmatch(r"([1-9][0-9]*)([hms])", normalized)
         if match is None:
-            await target.answer("Формат не распознан. Примеры: <code>5h</code>, <code>30m</code>. Минимум — 1m.", parse_mode="HTML")
+            await target("Формат не распознан. Примеры: <code>5h</code>, <code>30m</code>. Минимум — 1m.", parse_mode="HTML")
             return
         seconds = int(match.group(1)) * {"h": 3600, "m": 60, "s": 1}[match.group(2)]
         if seconds < 60:
-            await target.answer("Минимальный срок кеша — 1m. Для отключения выберите отдельную кнопку.")
+            await target("Минимальный срок кеша — 1m. Для отключения выберите отдельную кнопку.")
             return
     await set_price_cache_ttl_seconds(seconds)
     if seconds == 0:
-        await target.answer("✅ Кеш отключён. Каждый запрос текущих цен будет обращаться к API.")
+        await target("✅ Кеш отключён. Каждый запрос текущих цен будет обращаться к API.")
     else:
-        await target.answer(f"✅ Срок кеша сохранён: {normalized}.")
+        await target(f"✅ Срок кеша сохранён: {normalized}.")
 
 
 @dp.callback_query(lambda query: query.data and query.data.startswith("bot_settings:ttl_preset:"))
@@ -637,9 +648,8 @@ async def callback_bot_settings_ttl_preset(query: CallbackQuery, state: FSMConte
         await query.answer("Доступ запрещён", show_alert=True)
         return
     value = query.data.rsplit(":", 1)[1]
-    await _save_cache_ttl_from_value(query.message, value)
+    await _save_cache_ttl_from_value(lambda text, **kwargs: query.message.edit_text(text, **kwargs), value)
     await state.clear()
-    await _show_bot_other_settings(query.message)
 
 
 @dp.callback_query(lambda query: query.data == "bot_settings:ttl_custom")
@@ -649,8 +659,9 @@ async def callback_bot_settings_ttl_custom(query: CallbackQuery, state: FSMConte
         return
     await query.answer()
     await state.set_state(BotSettingsWizard.waiting_for_cache_ttl)
+    await state.update_data(ui_chat_id=query.message.chat.id, ui_message_id=query.message.message_id)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✖️ Отмена", callback_data="bot_settings:cancel")]])
-    await query.message.answer("Введите срок: <code>5h</code>, <code>30m</code> или <code>90s</code>. Минимум — <code>1m</code>.", reply_markup=keyboard, parse_mode="HTML")
+    await query.message.edit_text("Введите срок: <code>5h</code>, <code>30m</code> или <code>90s</code>. Минимум — <code>1m</code>.", reply_markup=keyboard, parse_mode="HTML")
 
 
 @dp.message(BotSettingsWizard.waiting_for_cache_ttl)
@@ -660,12 +671,13 @@ async def bot_settings_receive_cache_ttl(message: Message, state: FSMContext) ->
         await message.answer("⛔ Доступ запрещён.")
         return
     value = (message.text or "").strip()
-    before = await get_price_cache_ttl_seconds()
-    await _save_cache_ttl_from_value(message, value)
-    after = await get_price_cache_ttl_seconds()
-    if before != after or value.strip() == "0":
+    normalized = value.lower()
+    import re
+    match = re.fullmatch(r"([1-9][0-9]*)([hms])", normalized)
+    valid = normalized == "0" or (match is not None and int(match.group(1)) * {"h": 3600, "m": 60, "s": 1}[match.group(2)] >= 60)
+    await _save_cache_ttl_from_value(lambda text, **kwargs: _edit_state_message(state, text, **kwargs), value)
+    if valid:
         await state.clear()
-        await _show_bot_other_settings(message)
 
 
 @dp.callback_query(lambda query: query.data == "bot_settings:ttl_off")
@@ -759,10 +771,11 @@ async def callback_schedule_wizard_add_time(query: CallbackQuery, state: FSMCont
         return
     await query.answer()
     await state.set_state(ScheduleWizard.waiting_for_time)
+    await state.update_data(ui_chat_id=query.message.chat.id, ui_message_id=query.message.message_id)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="↩️ Назад к расписанию", callback_data="schedule_wizard:cancel_input")],
     ])
-    await query.message.answer("Введите время ежедневного запуска в формате <code>HH:MM</code>, например <code>12:30</code>.", reply_markup=keyboard, parse_mode="HTML")
+    await query.message.edit_text("Введите время ежедневного запуска в формате <code>HH:MM</code>, например <code>12:30</code>.", reply_markup=keyboard, parse_mode="HTML")
 
 
 @dp.message(ScheduleWizard.waiting_for_time)
@@ -776,14 +789,14 @@ async def schedule_wizard_receive_time(message: Message, state: FSMContext) -> N
     value = (message.text or "").strip()
     match = re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9])", value)
     if match is None:
-        await message.answer("Не распознал время. Введите его как <code>HH:MM</code>, например <code>08:45</code>.", parse_mode="HTML")
+        await _edit_state_message(state, "Не распознал время. Введите его как <code>HH:MM</code>, например <code>08:45</code>.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="↩️ Назад", callback_data="schedule_wizard:cancel_input")]]), parse_mode="HTML")
         return
     value = f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
     data = await state.get_data()
     times = sorted(set(data["times"] + [value]))
     await state.update_data(times=times)
     await state.set_state(None)
-    await message.answer(_schedule_draft_text(data["mode"], times, data["intervals"]), reply_markup=_schedule_draft_keyboard(data["mode"], times, data["intervals"]), parse_mode="HTML")
+    await _edit_state_message(state, _schedule_draft_text(data["mode"], times, data["intervals"]), reply_markup=_schedule_draft_keyboard(data["mode"], times, data["intervals"]), parse_mode="HTML")
 
 
 @dp.callback_query(lambda query: query.data == "schedule_wizard:add_interval")
@@ -793,10 +806,11 @@ async def callback_schedule_wizard_add_interval(query: CallbackQuery, state: FSM
         return
     await query.answer()
     await state.set_state(ScheduleWizard.waiting_for_interval)
+    await state.update_data(ui_chat_id=query.message.chat.id, ui_message_id=query.message.message_id)
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="↩️ Назад к расписанию", callback_data="schedule_wizard:cancel_input")],
     ])
-    await query.message.answer("Как часто опрашивать API? Введите интервал, например <code>1h</code> или <code>90m</code> (минимум 1m).", reply_markup=keyboard, parse_mode="HTML")
+    await query.message.edit_text("Как часто опрашивать API? Введите интервал, например <code>1h</code> или <code>90m</code> (минимум 1m).", reply_markup=keyboard, parse_mode="HTML")
 
 
 @dp.message(ScheduleWizard.waiting_for_interval)
@@ -807,13 +821,13 @@ async def schedule_wizard_receive_interval(message: Message, state: FSMContext) 
         return
     minutes = _parse_schedule_interval((message.text or "").strip())
     if minutes is None:
-        await message.answer("Не распознал интервал. Введите, например, <code>1h</code> или <code>90m</code>.", parse_mode="HTML")
+        await _edit_state_message(state, "Не распознал интервал. Введите, например, <code>1h</code> или <code>90m</code>.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="↩️ Назад", callback_data="schedule_wizard:cancel_input")]]), parse_mode="HTML")
         return
     data = await state.get_data()
     intervals = sorted(set(data["intervals"] + [minutes]))
     await state.update_data(intervals=intervals)
     await state.set_state(None)
-    await message.answer(_schedule_draft_text(data["mode"], data["times"], intervals), reply_markup=_schedule_draft_keyboard(data["mode"], data["times"], intervals), parse_mode="HTML")
+    await _edit_state_message(state, _schedule_draft_text(data["mode"], data["times"], intervals), reply_markup=_schedule_draft_keyboard(data["mode"], data["times"], intervals), parse_mode="HTML")
 
 
 @dp.callback_query(lambda query: query.data == "schedule_wizard:cancel_input")
