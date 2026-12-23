@@ -330,38 +330,41 @@ CRYSTAL_LABELS = {
 }
 
 
-def _settings_keyboard(is_admin: bool = False) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text="🔔 Оповещения", callback_data="settings:notifications")]]
+def _settings_keyboard(is_admin: bool = False, command_message_id: int | None = None) -> InlineKeyboardMarkup:
+    close_id = command_message_id if command_message_id is not None else 0
+    rows = [[InlineKeyboardButton(text="🔔 Оповещения", callback_data=f"settings:notifications:{close_id}")]]
     if is_admin:
         rows.append([InlineKeyboardButton(text="🛠 Настройки бота", callback_data="settings:bot_admin")])
+    if command_message_id is not None:
+        rows.append([InlineKeyboardButton(text="↩️ Назад", callback_data=f"settings:close:{command_message_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _notifications_keyboard(mode: str, selected: list[str]) -> InlineKeyboardMarkup:
+def _notifications_keyboard(mode: str, selected: list[str], command_message_id: int = 0) -> InlineKeyboardMarkup:
     def mark(value: str) -> str:
         return "✅ " if mode == value else "⬜ "
 
     rows = [
-        [InlineKeyboardButton(text=mark("all") + "Любые изменения", callback_data="notify:mode:all")],
-        [InlineKeyboardButton(text=mark("none") + "Не оповещать", callback_data="notify:mode:none")],
-        [InlineKeyboardButton(text=mark("special") + "Особые изменения", callback_data="notify:mode:special")],
+        [InlineKeyboardButton(text=mark("all") + "Любые изменения", callback_data=f"notify:mode:all:{command_message_id}")],
+        [InlineKeyboardButton(text=mark("none") + "Не оповещать", callback_data=f"notify:mode:none:{command_message_id}")],
+        [InlineKeyboardButton(text=mark("special") + "Особые изменения", callback_data=f"notify:mode:special:{command_message_id}")],
     ]
     if mode == "special":
         for color, label in CRYSTAL_LABELS.items():
             prefix = "✅ " if color in selected else "⬜ "
-            rows.append([InlineKeyboardButton(text=prefix + label, callback_data=f"notify:toggle:{color}")])
-        rows.append([InlineKeyboardButton(text="↩️ Назад", callback_data="settings:back")])
+            rows.append([InlineKeyboardButton(text=prefix + label, callback_data=f"notify:toggle:{color}:{command_message_id}")])
+    rows.append([InlineKeyboardButton(text="↩️ Назад", callback_data=f"settings:back:{command_message_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _show_notifications(target, user_id: int) -> None:
+async def _show_notifications(target, user_id: int, command_message_id: int = 0) -> None:
     setting = await get_notification_settings(user_id)
     selected = json.loads(setting.selected_crystals)
     text = "🔔 <b>Оповещения</b>\n\nВыберите режим уведомлений."
     if setting.notification_mode == "special":
         names = ", ".join(CRYSTAL_LABELS[color] for color in selected) or "кристаллы не выбраны"
         text += f"\n\nРост выбранных: {names}"
-    await target.edit_text(text, reply_markup=_notifications_keyboard(setting.notification_mode, selected), parse_mode="HTML")
+    await target.edit_text(text, reply_markup=_notifications_keyboard(setting.notification_mode, selected, command_message_id), parse_mode="HTML")
 
 
 async def _register_bot_commands() -> None:
@@ -484,7 +487,11 @@ async def cmd_settings(message: Message) -> None:
         return
     await ensure_notification_settings(message.from_user.id)
     is_admin = message.from_user.id == settings.ADMIN_USER_ID
-    await message.answer("⚙️ <b>Настройки</b>", reply_markup=_settings_keyboard(is_admin), parse_mode="HTML")
+    await message.answer(
+        "⚙️ <b>Настройки</b>",
+        reply_markup=_settings_keyboard(is_admin, message.message_id),
+        parse_mode="HTML",
+    )
 
 
 @dp.callback_query(lambda query: query.data == "settings:bot_admin")
@@ -945,43 +952,61 @@ async def callback_schedule_wizard_cancel(query: CallbackQuery, state: FSMContex
     ]))
 
 
-@dp.callback_query(lambda query: query.data == "settings:notifications")
+@dp.callback_query(lambda query: query.data and query.data.startswith("settings:notifications:"))
 async def callback_notifications(query: CallbackQuery) -> None:
     if query.from_user is None or query.message is None:
         return
     await query.answer()
-    await _show_notifications(query.message, query.from_user.id)
+    command_message_id = int(query.data.rsplit(":", 1)[1])
+    await _show_notifications(query.message, query.from_user.id, command_message_id)
 
 
-@dp.callback_query(lambda query: query.data == "settings:back")
+@dp.callback_query(lambda query: query.data and query.data.startswith("settings:back:"))
 async def callback_settings_back(query: CallbackQuery) -> None:
-    if query.message is None:
+    if query.from_user is None or query.message is None:
         return
     await query.answer()
     await query.message.edit_text(
         "⚙️ <b>Настройки</b>",
-        reply_markup=_settings_keyboard(query.from_user.id == settings.ADMIN_USER_ID),
+        reply_markup=_settings_keyboard(query.from_user.id == settings.ADMIN_USER_ID, int(query.data.rsplit(":", 1)[1])),
         parse_mode="HTML",
     )
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("settings:close:"))
+async def callback_settings_close(query: CallbackQuery) -> None:
+    if query.message is None or query.data is None:
+        return
+    await query.answer()
+    command_message_id = int(query.data.rsplit(":", 1)[1])
+    chat_id = query.message.chat.id
+    for message_id, label in (
+        (query.message.message_id, "меню настроек"),
+        (command_message_id, "команду /settings"),
+    ):
+        try:
+            await bot.delete_message(chat_id, message_id)
+        except Exception:
+            logging.exception("Не удалось удалить сообщение %s (%s)", message_id, label)
 
 
 @dp.callback_query(lambda query: query.data and query.data.startswith("notify:mode:"))
 async def callback_notification_mode(query: CallbackQuery) -> None:
     if query.from_user is None or query.message is None or query.data is None:
         return
-    mode = query.data.rsplit(":", 1)[1]
+    _, _, mode, command_id = query.data.split(":", 3)
     setting = await get_notification_settings(query.from_user.id)
     selected = json.loads(setting.selected_crystals)
     await update_notification_settings(query.from_user.id, mode, selected)
     await query.answer("Настройки сохранены")
-    await _show_notifications(query.message, query.from_user.id)
+    await _show_notifications(query.message, query.from_user.id, int(command_id))
 
 
 @dp.callback_query(lambda query: query.data and query.data.startswith("notify:toggle:"))
 async def callback_notification_crystal(query: CallbackQuery) -> None:
     if query.from_user is None or query.message is None or query.data is None:
         return
-    color = query.data.rsplit(":", 1)[1]
+    _, _, color, command_id = query.data.split(":", 3)
     if color not in CRYSTAL_LABELS:
         await query.answer("Неизвестный кристалл", show_alert=True)
         return
@@ -993,7 +1018,7 @@ async def callback_notification_crystal(query: CallbackQuery) -> None:
         selected.append(color)
     await update_notification_settings(query.from_user.id, "special", selected)
     await query.answer("Выбор сохранён")
-    await _show_notifications(query.message, query.from_user.id)
+    await _show_notifications(query.message, query.from_user.id, int(command_id))
 
 
 @dp.message(Command("get_crystal_price"))
