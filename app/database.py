@@ -12,7 +12,8 @@ from app.price_periods import to_utc_naive
 engine = create_async_engine(settings.database_url, echo=False)
 AsyncSessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
 
-MAX_PRICE_AGE_HOURS = 6
+DEFAULT_PRICE_TTL_SECONDS = 6 * 60 * 60
+PRICE_TTL_SETTING_KEY = "price_cache_ttl_seconds"
 
 
 async def init_db() -> None:
@@ -51,13 +52,16 @@ async def get_price_history(start=None, end=None) -> list[CrystalPrice]:
 
 
 async def is_price_outdated() -> bool:
-    """Проверяет, устарели ли данные о ценах (старше 6 часов)."""
+    """Проверяет актуальность последней цены согласно сохранённому TTL."""
+    ttl_seconds = await get_price_cache_ttl_seconds()
+    if ttl_seconds == 0:
+        return True
     last_price = await get_last_price()
     if last_price is None:
         return True
     
     now = datetime.now(tz.utc)
-    cutoff_time = now - timedelta(hours=MAX_PRICE_AGE_HOURS)
+    cutoff_time = now - timedelta(seconds=ttl_seconds)
     
     # СТРАХОВКА: если в БД записано naive-время, делаем его aware (предполагая, что это UTC)
     last_ts = last_price.timestamp
@@ -65,6 +69,22 @@ async def is_price_outdated() -> bool:
         last_ts = last_ts.replace(tzinfo=tz.utc)
     
     return last_ts < cutoff_time
+
+
+async def get_price_cache_ttl_seconds() -> int:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, PRICE_TTL_SETTING_KEY)
+    return int(setting.value) if setting is not None else DEFAULT_PRICE_TTL_SECONDS
+
+
+async def set_price_cache_ttl_seconds(value: int) -> None:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, PRICE_TTL_SETTING_KEY)
+        if setting is None:
+            session.add(BotSetting(key=PRICE_TTL_SETTING_KEY, value=str(value)))
+        else:
+            setting.value = str(value)
+        await session.commit()
 
 
 async def save_price(prices: dict[str, int]) -> None:

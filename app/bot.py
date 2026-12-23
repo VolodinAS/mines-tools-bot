@@ -25,6 +25,7 @@ from app.database import (
     get_max_prices,
     get_price_history,
     get_recent_prices,
+    get_price_cache_ttl_seconds,
     ensure_notification_settings,
     get_notification_settings,
     init_db,
@@ -32,6 +33,7 @@ from app.database import (
     reset_history_start,
     save_price,
     set_history_start,
+    set_price_cache_ttl_seconds,
     update_notification_settings,
 )
 from app.mines_api import mines_api
@@ -91,6 +93,7 @@ PUBLIC_BOT_COMMANDS = [
 ADMIN_ONLY_BOT_COMMANDS = [
     BotCommand(command="set_history_start", description="Установить начало истории"),
     BotCommand(command="reset_history_start", description="Сбросить начало истории"),
+    BotCommand(command="set_cache_ttl", description="Настроить срок кеша цен"),
 ]
 
 BOT_COMMANDS = PUBLIC_BOT_COMMANDS + ADMIN_ONLY_BOT_COMMANDS
@@ -376,6 +379,41 @@ async def cmd_set_history_start(message: Message) -> None:
 
     await set_history_start(selected.isoformat())
     await message.answer(f"✅ История цен теперь учитывается с {selected:%d.%m.%Y} (Самара).")
+
+
+@dp.message(Command("set_cache_ttl"))
+async def cmd_set_cache_ttl(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2:
+        await message.answer("Формат: /set_cache_ttl <число и единица: 5h, 3m, 2s; 0 — отключить кеш>")
+        return
+
+    value = parts[1].strip().lower()
+    if value == "0":
+        ttl_seconds = 0
+    else:
+        import re
+
+        match = re.fullmatch(r"([1-9][0-9]*)([hms])", value)
+        if match is None:
+            await message.answer("Некорректный формат. Примеры: 5h, 3m, 2s; используйте минимум 1m или 0.")
+            return
+        amount = int(match.group(1))
+        unit_seconds = {"h": 3600, "m": 60, "s": 1}[match.group(2)]
+        ttl_seconds = amount * unit_seconds
+        if ttl_seconds < 60:
+            await message.answer("Минимальный срок кеша — 1m. Для отключения кеша укажите 0.")
+            return
+
+    await set_price_cache_ttl_seconds(ttl_seconds)
+    if ttl_seconds == 0:
+        await message.answer("✅ Кеширование отключено. Цены будут запрашиваться заново при каждом запросе и запуске.")
+    else:
+        await message.answer(f"✅ Срок актуальности кеша установлен: {value}.")
 
 
 @dp.message(Command("get_history_start"))
