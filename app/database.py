@@ -152,6 +152,23 @@ async def set_price_schedule_mode(mode: str) -> None:
     await _set_bot_setting(SCHEDULE_MODE_KEY, mode)
 
 
+async def save_price_schedule(mode: str, times: list[str], intervals: list[int]) -> None:
+    """Atomically persist a complete user-edited schedule."""
+    async with AsyncSessionLocal() as session:
+        values = {
+            SCHEDULE_MODE_KEY: mode,
+            SCHEDULE_TIMES_KEY: json.dumps(sorted(set(times)), separators=(",", ":")),
+            SCHEDULE_INTERVALS_KEY: json.dumps(sorted(set(intervals)), separators=(",", ":")),
+        }
+        for key, value in values.items():
+            setting = await session.get(BotSetting, key)
+            if setting is None:
+                session.add(BotSetting(key=key, value=value))
+            else:
+                setting.value = value
+        await session.commit()
+
+
 async def reset_price_schedule() -> None:
     async with AsyncSessionLocal() as session:
         await session.execute(delete(BotSetting).where(BotSetting.key.in_((SCHEDULE_MODE_KEY, SCHEDULE_TIMES_KEY, SCHEDULE_INTERVALS_KEY))))

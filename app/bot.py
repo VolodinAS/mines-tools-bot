@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     BotCommand,
     BotCommandScopeChat,
@@ -36,6 +38,7 @@ from app.database import (
     save_price,
     set_history_start,
     set_price_cache_ttl_seconds,
+    save_price_schedule,
     remove_price_schedule_rule,
     reset_price_schedule,
     set_price_schedule_mode,
@@ -55,6 +58,11 @@ logging.basicConfig(
 bot = Bot(token=settings.BOT_TOKEN)
 dp = Dispatcher()
 api_update_lock = asyncio.Lock()
+
+
+class ScheduleWizard(StatesGroup):
+    waiting_for_time = State()
+    waiting_for_interval = State()
 
 
 @dp.startup()
@@ -128,6 +136,40 @@ def _parse_schedule_interval(value: str) -> int | None:
 
 def _format_schedule_interval(minutes: int) -> str:
     return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+
+
+def _schedule_draft_text(mode: str, times: list[str], intervals: list[int]) -> str:
+    mode_label = "Только пользовательское расписание" if mode == "replace" else "Стандартное + пользовательское"
+    time_label = ", ".join(times) or "нет"
+    interval_label = ", ".join(_format_schedule_interval(value) for value in intervals) or "нет"
+    return (
+        "📅 <b>Настройка расписания</b>\n"
+        f"Режим: {mode_label}\n"
+        "Стандартные часы: 09:00, 15:00, 21:00\n"
+        f"Дополнительные времена: {time_label}\n"
+        f"Интервалы: {interval_label}\n\n"
+        "Выберите действие. Изменения вступят в силу после сохранения."
+    )
+
+
+def _schedule_draft_keyboard(mode: str, times: list[str], intervals: list[int]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ Добавить время", callback_data="schedule_wizard:add_time")],
+        [InlineKeyboardButton(text="➕ Добавить интервал", callback_data="schedule_wizard:add_interval")],
+        [InlineKeyboardButton(text="➖ Удалить время", callback_data="schedule_wizard:remove_time")],
+        [InlineKeyboardButton(text="➖ Удалить интервал", callback_data="schedule_wizard:remove_interval")],
+        [InlineKeyboardButton(text="✅ Сохранить расписание", callback_data="schedule_wizard:save")],
+        [InlineKeyboardButton(text="✖️ Отмена", callback_data="schedule_wizard:cancel")],
+    ])
+
+
+async def _show_schedule_draft(target, state: FSMContext) -> None:
+    data = await state.get_data()
+    await target.edit_text(
+        _schedule_draft_text(data["mode"], data["times"], data["intervals"]),
+        reply_markup=_schedule_draft_keyboard(data["mode"], data["times"], data["intervals"]),
+        parse_mode="HTML",
+    )
 
 
 async def _schedule_changed() -> None:
@@ -435,27 +477,271 @@ async def callback_bot_admin_settings(query: CallbackQuery) -> None:
         await query.answer("Доступ запрещён", show_alert=True)
         return
     await query.answer()
-    text = (
-        "🛠 <b>Настройки бота</b>\n\n"
-        "Команды доступны только администратору. Отправьте нужную команду сообщением:\n\n"
-        "<b>История цен</b>\n"
-        "<code>/set_history_start 2026-01-01</code> — задать дату начала истории\n"
-        "<code>/reset_history_start</code> — учитывать всю историю\n\n"
-        "<b>Срок кеша</b>\n"
-        "<code>/set_cache_ttl 5h</code> — пример срока; доступны h, m, s, минимум 1m, 0 отключает кеш\n\n"
-        "<b>Расписание опроса</b>\n"
-        "<code>/schedule_show</code> — показать расписание\n"
-        "<code>/schedule_add_time 12:30</code> — добавить ежедневное время\n"
-        "<code>/schedule_add_interval 2h</code> — добавить интервал\n"
-        "<code>/schedule_remove_time 12:30</code> — удалить время\n"
-        "<code>/schedule_remove_interval 2h</code> — удалить интервал\n"
-        "<code>/schedule_replace</code> — оставить пользовательское расписание\n"
-        "<code>/schedule_use_default</code> — вернуть 09:00, 15:00, 21:00"
-    )
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📅 Расписание опроса API", callback_data="settings:schedule")],
+        [InlineKeyboardButton(text="🗂 История и срок кеша", callback_data="settings:bot_other")],
         [InlineKeyboardButton(text="↩️ Назад", callback_data="settings:back")],
     ])
+    await query.message.edit_text("🛠 <b>Настройки бота</b>\n\nВыберите, что настроить:", reply_markup=keyboard, parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "settings:bot_other")
+async def callback_bot_other_settings(query: CallbackQuery) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="↩️ Назад", callback_data="settings:bot_admin")],
+    ])
+    text = (
+        "🗂 <b>История и срок кеша</b>\n\n"
+        "Эти настройки пока задаются командами:\n"
+        "<code>/set_history_start 2026-01-01</code> — задать начало истории\n"
+        "<code>/reset_history_start</code> — учитывать всю историю\n"
+        "<code>/set_cache_ttl 5h</code> — срок кеша (h/m/s; минимум 1m; 0 отключает)"
+    )
     await query.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "settings:schedule")
+async def callback_schedule_settings(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await state.clear()
+    await query.answer()
+    schedule = await get_price_schedule()
+    mode = "только пользовательское" if schedule["mode"] == "replace" else "базовое + пользовательское"
+    times = ", ".join(schedule["times"]) or "нет"
+    intervals = ", ".join(_format_schedule_interval(int(item)) for item in schedule["intervals"]) or "нет"
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧭 Настроить расписание", callback_data="schedule_wizard:start")],
+        [InlineKeyboardButton(text="🔄 Вернуть расписание по умолчанию", callback_data="schedule_wizard:default")],
+        [InlineKeyboardButton(text="↩️ Назад", callback_data="settings:bot_admin")],
+    ])
+    await query.message.edit_text(
+        "📅 <b>Расписание опроса (Самара)</b>\n"
+        f"Режим: {mode}\nСтандартные часы: 09:00, 15:00, 21:00\n"
+        f"Дополнительные времена: {times}\nИнтервалы: {intervals}",
+        reply_markup=keyboard, parse_mode="HTML",
+    )
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:start")
+async def callback_schedule_wizard_start(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    schedule = await get_price_schedule()
+    await state.clear()
+    await state.update_data(mode=schedule["mode"], times=list(schedule["times"]), intervals=list(schedule["intervals"]))
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ Оставить базовые и добавить", callback_data="schedule_wizard:mode:default")],
+        [InlineKeyboardButton(text="🔁 Полностью заменить базовые", callback_data="schedule_wizard:mode:replace")],
+        [InlineKeyboardButton(text="✖️ Отмена", callback_data="schedule_wizard:cancel")],
+    ])
+    await query.message.edit_text(
+        "🧭 <b>Шаг 1 из 2 — режим</b>\n\n"
+        "Выберите, оставить ли стандартные 09:00, 15:00 и 21:00 вместе с вашими правилами, "
+        "или полностью перейти на пользовательское расписание.",
+        reply_markup=keyboard, parse_mode="HTML",
+    )
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("schedule_wizard:mode:"))
+async def callback_schedule_wizard_mode(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    mode = query.data.rsplit(":", 1)[1]
+    await state.update_data(mode=mode)
+    data = await state.get_data()
+    if mode == "replace" and not data["times"] and not data["intervals"]:
+        await query.answer("В этом режиме добавьте хотя бы одно правило.", show_alert=True)
+        return
+    await query.answer()
+    await _show_schedule_draft(query.message, state)
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:add_time")
+async def callback_schedule_wizard_add_time(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    await state.set_state(ScheduleWizard.waiting_for_time)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="↩️ Назад к расписанию", callback_data="schedule_wizard:cancel_input")],
+    ])
+    await query.message.answer("Введите время ежедневного запуска в формате <code>HH:MM</code>, например <code>12:30</code>.", reply_markup=keyboard, parse_mode="HTML")
+
+
+@dp.message(ScheduleWizard.waiting_for_time)
+async def schedule_wizard_receive_time(message: Message, state: FSMContext) -> None:
+    if not _is_admin(message):
+        await state.clear()
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    import re
+
+    value = (message.text or "").strip()
+    match = re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9])", value)
+    if match is None:
+        await message.answer("Не распознал время. Введите его как <code>HH:MM</code>, например <code>08:45</code>.", parse_mode="HTML")
+        return
+    value = f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+    data = await state.get_data()
+    times = sorted(set(data["times"] + [value]))
+    await state.update_data(times=times)
+    await state.set_state(None)
+    await message.answer(_schedule_draft_text(data["mode"], times, data["intervals"]), reply_markup=_schedule_draft_keyboard(data["mode"], times, data["intervals"]), parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:add_interval")
+async def callback_schedule_wizard_add_interval(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    await state.set_state(ScheduleWizard.waiting_for_interval)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="↩️ Назад к расписанию", callback_data="schedule_wizard:cancel_input")],
+    ])
+    await query.message.answer("Как часто опрашивать API? Введите интервал, например <code>1h</code> или <code>90m</code> (минимум 1m).", reply_markup=keyboard, parse_mode="HTML")
+
+
+@dp.message(ScheduleWizard.waiting_for_interval)
+async def schedule_wizard_receive_interval(message: Message, state: FSMContext) -> None:
+    if not _is_admin(message):
+        await state.clear()
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    minutes = _parse_schedule_interval((message.text or "").strip())
+    if minutes is None:
+        await message.answer("Не распознал интервал. Введите, например, <code>1h</code> или <code>90m</code>.", parse_mode="HTML")
+        return
+    data = await state.get_data()
+    intervals = sorted(set(data["intervals"] + [minutes]))
+    await state.update_data(intervals=intervals)
+    await state.set_state(None)
+    await message.answer(_schedule_draft_text(data["mode"], data["times"], intervals), reply_markup=_schedule_draft_keyboard(data["mode"], data["times"], intervals), parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:cancel_input")
+async def callback_schedule_wizard_cancel_input(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    await state.set_state(None)
+    data = await state.get_data()
+    await query.message.edit_text(_schedule_draft_text(data["mode"], data["times"], data["intervals"]), reply_markup=_schedule_draft_keyboard(data["mode"], data["times"], data["intervals"]), parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:remove_time")
+async def callback_schedule_wizard_remove_time(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    data = await state.get_data()
+    rows = [[InlineKeyboardButton(text=f"🗑 {value}", callback_data=f"schedule_wizard:drop_time:{value}")] for value in data["times"]]
+    rows.append([InlineKeyboardButton(text="↩️ Назад", callback_data="schedule_wizard:back_draft")])
+    await query.message.edit_text("Выберите дополнительное время для удаления:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("schedule_wizard:drop_time:"))
+async def callback_schedule_wizard_drop_time(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    value = query.data.rsplit(":", 1)[1]
+    data = await state.get_data()
+    times = [item for item in data["times"] if item != value]
+    await state.update_data(times=times)
+    await query.answer()
+    await _show_schedule_draft(query.message, state)
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:remove_interval")
+async def callback_schedule_wizard_remove_interval(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    data = await state.get_data()
+    rows = [[InlineKeyboardButton(text=f"🗑 {_format_schedule_interval(int(value))}", callback_data=f"schedule_wizard:drop_interval:{value}")] for value in data["intervals"]]
+    rows.append([InlineKeyboardButton(text="↩️ Назад", callback_data="schedule_wizard:back_draft")])
+    await query.message.edit_text("Выберите интервал для удаления:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@dp.callback_query(lambda query: query.data and query.data.startswith("schedule_wizard:drop_interval:"))
+async def callback_schedule_wizard_drop_interval(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    value = int(query.data.rsplit(":", 1)[1])
+    data = await state.get_data()
+    intervals = [item for item in data["intervals"] if int(item) != value]
+    await state.update_data(intervals=intervals)
+    await query.answer()
+    await _show_schedule_draft(query.message, state)
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:back_draft")
+async def callback_schedule_wizard_back_draft(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    await _show_schedule_draft(query.message, state)
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:save")
+async def callback_schedule_wizard_save(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    data = await state.get_data()
+    if data["mode"] == "replace" and not data["times"] and not data["intervals"]:
+        await query.answer("Добавьте хотя бы одно время или интервал.", show_alert=True)
+        return
+    await save_price_schedule(data["mode"], data["times"], data["intervals"])
+    await state.clear()
+    await _schedule_changed()
+    await query.answer("Расписание сохранено")
+    await query.message.edit_text("✅ Расписание сохранено и применено без перезапуска.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📅 К настройкам расписания", callback_data="settings:schedule")],
+        [InlineKeyboardButton(text="⚙️ В настройки бота", callback_data="settings:bot_admin")],
+    ]))
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:default")
+async def callback_schedule_wizard_default(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await reset_price_schedule()
+    await state.clear()
+    await _schedule_changed()
+    await query.answer("Расписание по умолчанию восстановлено")
+    await query.message.edit_text("✅ Возвращено расписание: 09:00, 15:00 и 21:00 (Самара).", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📅 К настройкам расписания", callback_data="settings:schedule")],
+    ]))
+
+
+@dp.callback_query(lambda query: query.data == "schedule_wizard:cancel")
+async def callback_schedule_wizard_cancel(query: CallbackQuery, state: FSMContext) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await state.clear()
+    await query.answer("Изменения отменены")
+    await query.message.edit_text("Настройка расписания отменена. Сохранённое расписание не изменилось.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📅 К настройкам расписания", callback_data="settings:schedule")],
+    ]))
 
 
 @dp.callback_query(lambda query: query.data == "settings:notifications")
