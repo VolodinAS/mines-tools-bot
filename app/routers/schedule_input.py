@@ -128,18 +128,3 @@ async def schedule_wizard_receive_interval(message: Message, state: FSMContext) 
         reply_markup=schedule_draft_keyboard(data["mode"], data["times"], intervals),
         parse_mode="HTML",
     )
-
-
-@router.callback_query(lambda query: query.data == "schedule_wizard:cancel_input")
-async def callback_schedule_wizard_cancel_input(query: CallbackQuery, state: FSMContext) -> None:
-    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
-        await query.answer("Доступ запрещён", show_alert=True)
-        return
-    await query.answer()
-    await state.set_state(None)
-    data = await state.get_data()
-    await query.message.edit_text(
-        schedule_draft_text(data["mode"], data["times"], data["intervals"]),
-        reply_markup=schedule_draft_keyboard(data["mode"], data["times"], data["intervals"]),
-        parse_mode="HTML",
-    )

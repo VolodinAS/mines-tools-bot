@@ -97,7 +97,8 @@ async def cmd_settings(message: Message) -> None:
         return
     await ensure_notification_settings(message.from_user.id)
     is_admin = message.from_user.id == settings.ADMIN_USER_ID
-    await message.answer(
+    # Telegram сохраняет связь с командой при редактировании карточки и смене FSM.
+    await message.reply(
         "⚙️ <b>Настройки</b>",
         reply_markup=_settings_keyboard(is_admin, message.message_id),
         parse_mode="HTML",
@@ -131,16 +132,25 @@ async def callback_notifications(query: CallbackQuery) -> None:
     await _show_notifications(query.message, query.from_user.id, command_message_id)
 
 
+@router.callback_query(lambda query: query.data == "settings:back")
 @router.callback_query(lambda query: query.data and query.data.startswith("settings:back:"))
 async def callback_settings_back(query: CallbackQuery) -> None:
-    if query.from_user is None or query.message is None:
+    if not isinstance(query.message, Message):
+        await query.answer("Откройте /settings заново.")
         return
+    if query.data == "settings:back":
+        if query.from_user.id != settings.ADMIN_USER_ID:
+            await query.answer("Доступ запрещён", show_alert=True)
+            return
+        # У карточек, созданных до обновления, исходная команда неизвестна.
+        original = query.message.reply_to_message
+        command_id = original.message_id if original else 0
+    else:
+        command_id = int(query.data.rsplit(":", 1)[1])
     await query.answer()
     await query.message.edit_text(
         "⚙️ <b>Настройки</b>",
-        reply_markup=_settings_keyboard(
-            query.from_user.id == settings.ADMIN_USER_ID, int(query.data.rsplit(":", 1)[1])
-        ),
+        reply_markup=_settings_keyboard(query.from_user.id == settings.ADMIN_USER_ID, command_id),
         parse_mode="HTML",
     )
 
@@ -156,6 +166,8 @@ async def callback_settings_close(query: CallbackQuery) -> None:
         (query.message.message_id, "меню настроек"),
         (command_message_id, "команду /settings"),
     ):
+        if not message_id:
+            continue
         try:
             await bot.delete_message(chat_id, message_id)
         except Exception:

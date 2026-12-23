@@ -91,6 +91,14 @@ async def callback_bot_settings_history(query: CallbackQuery, state: FSMContext)
     )
 
 
+def _return_keyboard(*, saved: bool = False) -> InlineKeyboardMarkup:
+    button = InlineKeyboardButton(
+        text="↩️ Назад" if saved else "✖️ Отмена",
+        callback_data="settings:bot_other" if saved else "bot_settings:cancel",
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[[button]])
+
+
 @router.message(BotSettingsWizard.waiting_for_history_date)
 async def bot_settings_receive_history_date(message: Message, state: FSMContext) -> None:
     if not is_admin(message):
@@ -103,11 +111,16 @@ async def bot_settings_receive_history_date(message: Message, state: FSMContext)
         await edit_state_message(
             state,
             "Дата не распознана. Используйте формат <code>YYYY-MM-DD</code>, например <code>2026-01-01</code>.",
+            reply_markup=_return_keyboard(),
             parse_mode="HTML",
         )
         return
     if selected > datetime.now(SAMARA_TZ).date():
-        await edit_state_message(state, "Дата не может быть в будущем. Введите другую дату или нажмите «Отмена».")
+        await edit_state_message(
+            state,
+            "Дата не может быть в будущем. Введите другую дату или нажмите «Отмена».",
+            reply_markup=_return_keyboard(),
+        )
         return
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -178,7 +191,7 @@ async def callback_bot_settings_ttl(query: CallbackQuery, state: FSMContext) -> 
     )
 
 
-async def _save_cache_ttl_from_value(target, value: str) -> None:
+async def _save_cache_ttl_from_value(state: FSMContext, value: str) -> None:
     normalized = value.strip().lower()
     if normalized == "0":
         seconds = 0
@@ -187,19 +200,26 @@ async def _save_cache_ttl_from_value(target, value: str) -> None:
 
         match = re.fullmatch(r"([1-9][0-9]*)([hms])", normalized)
         if match is None:
-            await target(
-                "Формат не распознан. Примеры: <code>5h</code>, <code>30m</code>. Минимум — 1m.", parse_mode="HTML"
+            await edit_state_message(
+                state,
+                "Формат не распознан. Примеры: <code>5h</code>, <code>30m</code>. Минимум — 1m.",
+                parse_mode="HTML",
+                reply_markup=_return_keyboard(),
             )
             return
         seconds = int(match.group(1)) * {"h": 3600, "m": 60, "s": 1}[match.group(2)]
         if seconds < 60:
-            await target("Минимальный срок кеша — 1m. Для отключения выберите отдельную кнопку.")
+            await edit_state_message(
+                state, "Минимальный срок кеша — 1m. Для отключения введите 0.", reply_markup=_return_keyboard()
+            )
             return
     await set_price_cache_ttl_seconds(seconds)
     if seconds == 0:
-        await target("✅ Кеш отключён. Каждый запрос текущих цен будет обращаться к API.")
+        text = "✅ Кеш отключён. Каждый запрос текущих цен будет обращаться к API."
     else:
-        await target(f"✅ Срок кеша сохранён: {normalized}.")
+        text = f"✅ Срок кеша сохранён: {normalized}."
+    await edit_state_message(state, text, reply_markup=_return_keyboard(saved=True))
+    await state.clear()
 
 
 @router.callback_query(lambda query: query.data and query.data.startswith("bot_settings:ttl_preset:"))
@@ -208,8 +228,9 @@ async def callback_bot_settings_ttl_preset(query: CallbackQuery, state: FSMConte
         await query.answer("Доступ запрещён", show_alert=True)
         return
     value = query.data.rsplit(":", 1)[1]
-    await _save_cache_ttl_from_value(lambda text, **kwargs: query.message.edit_text(text, **kwargs), value)
-    await state.clear()
+    await query.answer()
+    await state.update_data(ui_chat_id=query.message.chat.id, ui_message_id=query.message.message_id)
+    await _save_cache_ttl_from_value(state, value)
 
 
 @router.callback_query(lambda query: query.data == "bot_settings:ttl_custom")
@@ -236,17 +257,7 @@ async def bot_settings_receive_cache_ttl(message: Message, state: FSMContext) ->
         await state.clear()
         await message.answer("⛔ Доступ запрещён.")
         return
-    value = (message.text or "").strip()
-    normalized = value.lower()
-    import re
-
-    match = re.fullmatch(r"([1-9][0-9]*)([hms])", normalized)
-    valid = normalized == "0" or (
-        match is not None and int(match.group(1)) * {"h": 3600, "m": 60, "s": 1}[match.group(2)] >= 60
-    )
-    await _save_cache_ttl_from_value(lambda text, **kwargs: edit_state_message(state, text, **kwargs), value)
-    if valid:
-        await state.clear()
+    await _save_cache_ttl_from_value(state, message.text or "")
 
 
 @router.callback_query(lambda query: query.data == "bot_settings:ttl_off")

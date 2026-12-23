@@ -60,7 +60,10 @@ async def callback_schedule_wizard_start(query: CallbackQuery, state: FSMContext
     schedule = await get_price_schedule()
     await state.clear()
     await state.update_data(
-        mode=schedule["mode"], times=list(schedule["times"]), intervals=list(schedule["intervals"])
+        mode=schedule["mode"],
+        times=list(schedule["times"]),
+        intervals=list(schedule["intervals"]),
+        ui_message_id=query.message.message_id,
     )
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -93,10 +96,6 @@ async def callback_schedule_wizard_mode(query: CallbackQuery, state: FSMContext)
         return
     mode = query.data.rsplit(":", 1)[1]
     await state.update_data(mode=mode)
-    data = await state.get_data()
-    if mode == "replace" and not data["times"] and not data["intervals"]:
-        await query.answer("В этом режиме добавьте хотя бы одно правило.", show_alert=True)
-        return
     await query.answer()
     await show_schedule_draft(query.message, state)
 
@@ -168,10 +167,16 @@ async def callback_schedule_wizard_drop_interval(query: CallbackQuery, state: FS
 
 
 @router.callback_query(lambda query: query.data == "schedule_wizard:back_draft")
+@router.callback_query(lambda query: query.data == "schedule_wizard:cancel_input")
 async def callback_schedule_wizard_back_draft(query: CallbackQuery, state: FSMContext) -> None:
     if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
         await query.answer("Доступ запрещён", show_alert=True)
         return
+    data = await state.get_data()
+    if "mode" not in data or data.get("ui_message_id") != query.message.message_id:
+        await query.answer("Черновик устарел. Откройте настройки заново.", show_alert=True)
+        return
+    await state.set_state(None)
     await query.answer()
     await show_schedule_draft(query.message, state)
 
