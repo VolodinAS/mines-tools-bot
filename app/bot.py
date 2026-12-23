@@ -26,6 +26,8 @@ from app.database import (
     get_price_history,
     get_recent_prices,
     get_price_cache_ttl_seconds,
+    get_price_schedule,
+    add_price_schedule_rule,
     ensure_notification_settings,
     get_notification_settings,
     init_db,
@@ -34,6 +36,9 @@ from app.database import (
     save_price,
     set_history_start,
     set_price_cache_ttl_seconds,
+    remove_price_schedule_rule,
+    reset_price_schedule,
+    set_price_schedule_mode,
     update_notification_settings,
 )
 from app.mines_api import mines_api
@@ -94,6 +99,13 @@ ADMIN_ONLY_BOT_COMMANDS = [
     BotCommand(command="set_history_start", description="Установить начало истории"),
     BotCommand(command="reset_history_start", description="Сбросить начало истории"),
     BotCommand(command="set_cache_ttl", description="Настроить срок кеша цен"),
+    BotCommand(command="schedule_show", description="Показать расписание проверок"),
+    BotCommand(command="schedule_add_time", description="Добавить запуск HH:MM"),
+    BotCommand(command="schedule_add_interval", description="Добавить интервал, например 2h"),
+    BotCommand(command="schedule_remove_time", description="Удалить запуск HH:MM"),
+    BotCommand(command="schedule_remove_interval", description="Удалить интервал"),
+    BotCommand(command="schedule_replace", description="Перейти на своё расписание"),
+    BotCommand(command="schedule_use_default", description="Вернуть расписание 9, 15, 21"),
 ]
 
 BOT_COMMANDS = PUBLIC_BOT_COMMANDS + ADMIN_ONLY_BOT_COMMANDS
@@ -101,6 +113,153 @@ BOT_COMMANDS = PUBLIC_BOT_COMMANDS + ADMIN_ONLY_BOT_COMMANDS
 
 def _is_admin(message: Message) -> bool:
     return bool(message.from_user and message.from_user.id == settings.ADMIN_USER_ID)
+
+
+def _parse_schedule_interval(value: str) -> int | None:
+    import re
+
+    match = re.fullmatch(r"([1-9][0-9]*)([hm])", value.strip().lower())
+    if match is None:
+        return None
+    amount = int(match.group(1))
+    minutes = amount * (60 if match.group(2) == "h" else 1)
+    return minutes if minutes >= 1 else None
+
+
+def _format_schedule_interval(minutes: int) -> str:
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+
+
+async def _schedule_changed() -> None:
+    from app.scheduler import notify_schedule_changed
+
+    notify_schedule_changed()
+
+
+def _schedule_arguments(message: Message) -> list[str]:
+    parts = (message.text or "").split()
+    return parts[1:] if parts else []
+
+
+@dp.message(Command("schedule_show"))
+async def cmd_schedule_show(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    schedule = await get_price_schedule()
+    base = "09:00, 15:00, 21:00"
+    custom_times = ", ".join(schedule["times"]) or "нет"
+    intervals = ", ".join(_format_schedule_interval(int(value)) for value in schedule["intervals"]) or "нет"
+    active = "только пользовательское" if schedule["mode"] == "replace" else "базовое + пользовательское"
+    await message.answer(
+        f"🕒 <b>Расписание проверок (Самара)</b>\nРежим: {active}\nБаза: {base}\n"
+        f"Дополнительные часы: {custom_times}\nИнтервалы: {intervals}", parse_mode="HTML"
+    )
+
+
+@dp.message(Command("schedule_add_time"))
+async def cmd_schedule_add_time(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    args = _schedule_arguments(message)
+    if len(args) != 1:
+        await message.answer("Формат: /schedule_add_time HH:MM")
+        return
+    import re
+
+    value = args[0]
+    match = re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9])", value)
+    if match is None:
+        await message.answer("Укажите время в формате HH:MM, например 12:30.")
+        return
+    value = f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+    await add_price_schedule_rule("time", value)
+    await _schedule_changed()
+    await message.answer(f"✅ Добавлен запуск в {value} (Самара).")
+
+
+@dp.message(Command("schedule_add_interval"))
+async def cmd_schedule_add_interval(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    args = _schedule_arguments(message)
+    minutes = _parse_schedule_interval(args[0]) if len(args) == 1 else None
+    if minutes is None:
+        await message.answer("Формат: /schedule_add_interval 2h или 90m; минимум 1m.")
+        return
+    await add_price_schedule_rule("interval", minutes)
+    await _schedule_changed()
+    await message.answer(f"✅ Добавлен запуск каждые {_format_schedule_interval(minutes)} от полуночи (Самара).")
+
+
+@dp.message(Command("schedule_remove_time"))
+async def cmd_schedule_remove_time(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    args = _schedule_arguments(message)
+    import re
+
+    if len(args) != 1 or re.fullmatch(r"([01][0-9]|2[0-3]):([0-5][0-9])", args[0]) is None:
+        await message.answer("Формат: /schedule_remove_time HH:MM")
+        return
+    value = args[0]
+    schedule = await get_price_schedule()
+    if schedule["mode"] == "replace" and len(schedule["times"]) == 1 and not schedule["intervals"] and value in schedule["times"]:
+        await message.answer("Нельзя удалить последнее правило в режиме замены. Сначала добавьте другое или верните расписание по умолчанию.")
+        return
+    if await remove_price_schedule_rule("time", value):
+        await _schedule_changed()
+        await message.answer(f"✅ Дополнительный запуск {value} удалён.")
+    else:
+        await message.answer(f"Дополнительный запуск {value} не найден.")
+
+
+@dp.message(Command("schedule_remove_interval"))
+async def cmd_schedule_remove_interval(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    args = _schedule_arguments(message)
+    minutes = _parse_schedule_interval(args[0]) if len(args) == 1 else None
+    if minutes is None:
+        await message.answer("Формат: /schedule_remove_interval 2h или 90m.")
+        return
+    schedule = await get_price_schedule()
+    if schedule["mode"] == "replace" and len(schedule["intervals"]) == 1 and not schedule["times"] and minutes in schedule["intervals"]:
+        await message.answer("Нельзя удалить последнее правило в режиме замены. Сначала добавьте другое или верните расписание по умолчанию.")
+        return
+    if await remove_price_schedule_rule("interval", minutes):
+        await _schedule_changed()
+        await message.answer(f"✅ Интервал {_format_schedule_interval(minutes)} удалён.")
+    else:
+        await message.answer("Такой интервал не найден.")
+
+
+@dp.message(Command("schedule_replace"))
+async def cmd_schedule_replace(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    schedule = await get_price_schedule()
+    if not schedule["times"] and not schedule["intervals"]:
+        await message.answer("Сначала добавьте хотя бы одно время или интервал, затем включите замену.")
+        return
+    await set_price_schedule_mode("replace")
+    await _schedule_changed()
+    await message.answer("✅ Включено пользовательское расписание. Базовые 09:00, 15:00 и 21:00 отключены.")
+
+
+@dp.message(Command("schedule_use_default"))
+async def cmd_schedule_use_default(message: Message) -> None:
+    if not _is_admin(message):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    await reset_price_schedule()
+    await _schedule_changed()
+    await message.answer("✅ Возвращено расписание по умолчанию: 09:00, 15:00 и 21:00 (Самара).")
 
 
 CRYSTAL_LABELS = {
@@ -454,13 +613,13 @@ async def main() -> None:
     await ensure_notification_settings(settings.ADMIN_USER_ID)
     await check_prices_on_startup()
 
-    # Импортируем планировщик после создания bot/dispatcher и внутри работающего
-    # event loop. Декоратор aiocron при импорте регистрирует задачу расписания;
-    # без этого app.scheduler никогда не загружался и автоматических проверок не было.
-    import app.scheduler  # noqa: F401
+    # Импортируем после инициализации БД и запускаем динамический async scheduler.
+    from app.scheduler import schedule_loop
+
+    asyncio.create_task(schedule_loop(), name="price-schedule-loop")
 
     await _register_bot_commands()
-    logging.info("Планировщик цен запущен: 09:00, 15:00, 21:00 (Europe/Samara)")
+    logging.info("Планировщик цен запущен (Europe/Samara)")
     logging.info("База данных инициализирована. Запуск бота...")
     await dp.start_polling(bot)
 

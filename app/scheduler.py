@@ -1,18 +1,63 @@
-from datetime import datetime, timezone as tz
+import asyncio
+from datetime import datetime, time, timedelta, timezone as tz
 import json
 import logging
 from zoneinfo import ZoneInfo
 
-from aiocron import crontab
-
 from app.bot import bot
-from app.database import ensure_notification_settings, get_all_notification_settings, get_last_price, save_price
+from app.database import get_all_notification_settings, get_last_price, get_price_schedule, save_price
 from app.mines_api import mines_api
 from app.price_reporting import calculate_deltas, format_price_lines, snapshot_to_dict
 
 
-# Расписание: 0 минут, 9, 15 и 21 час. Часовой пояс: Самара (UTC+4).
-@crontab("0 9,15,21 * * *", tz=ZoneInfo("Europe/Samara"))
+SAMARA_TZ = ZoneInfo("Europe/Samara")
+DEFAULT_SCHEDULE_TIMES = ("09:00", "15:00", "21:00")
+schedule_changed = asyncio.Event()
+
+
+def notify_schedule_changed() -> None:
+    schedule_changed.set()
+
+
+def get_next_run(now: datetime, schedule: dict[str, object]) -> datetime:
+    """Calculate the next schedule occurrence in Europe/Samara."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=SAMARA_TZ)
+    else:
+        now = now.astimezone(SAMARA_TZ)
+
+    mode = schedule.get("mode", "default")
+    times = set(schedule.get("times", []))
+    intervals = set(schedule.get("intervals", []))
+    if mode == "default":
+        times.update(DEFAULT_SCHEDULE_TIMES)
+
+    candidates: list[datetime] = []
+    for day_offset in range(2):
+        day = now.date() + timedelta(days=day_offset)
+        for value in times:
+            hour, minute = map(int, str(value).split(":"))
+            candidate = datetime.combine(day, time(hour, minute), tzinfo=SAMARA_TZ)
+            if candidate > now:
+                candidates.append(candidate)
+        for interval in intervals:
+            interval_minutes = int(interval)
+            day_start = datetime.combine(day, time.min, tzinfo=SAMARA_TZ)
+            start_minute = 0
+            if day_offset == 0:
+                elapsed = now.hour * 60 + now.minute
+                start_minute = (elapsed // interval_minutes + 1) * interval_minutes
+            minute_of_day = start_minute
+            while minute_of_day < 1440:
+                candidate = day_start + timedelta(minutes=minute_of_day)
+                if candidate > now:
+                    candidates.append(candidate)
+                minute_of_day += interval_minutes
+    if not candidates:
+        return (now + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
+    return min(candidates)
+
+
 async def check_prices_task() -> None:
     """Основная задача: проверяет цены, сравнивает с прошлыми и шлёт алерт."""
     logging.info("Плановая проверка цен началась")
@@ -53,3 +98,26 @@ async def check_prices_task() -> None:
         logging.info("Плановая проверка цен завершена успешно")
     except Exception:
         logging.exception("Ошибка плановой проверки цен")
+
+
+async def schedule_loop() -> None:
+    """Run checks at the next configured Samara schedule occurrence."""
+    while True:
+        try:
+            schedule = await get_price_schedule()
+            now = datetime.now(SAMARA_TZ)
+            next_run = get_next_run(now, schedule)
+            delay = max(0.0, (next_run - now).total_seconds())
+            logging.info("Следующая плановая проверка цен: %s (Самара)", next_run.strftime("%d.%m.%Y %H:%M"))
+            try:
+                await asyncio.wait_for(schedule_changed.wait(), timeout=delay)
+                schedule_changed.clear()
+                continue
+            except asyncio.TimeoutError:
+                pass
+            await check_prices_task()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logging.exception("Ошибка цикла расписания цен")
+            await asyncio.sleep(30)

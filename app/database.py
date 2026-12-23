@@ -14,6 +14,9 @@ AsyncSessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
 
 DEFAULT_PRICE_TTL_SECONDS = 6 * 60 * 60
 PRICE_TTL_SETTING_KEY = "price_cache_ttl_seconds"
+SCHEDULE_MODE_KEY = "price_schedule_mode"
+SCHEDULE_TIMES_KEY = "price_schedule_times"
+SCHEDULE_INTERVALS_KEY = "price_schedule_intervals"
 
 
 async def init_db() -> None:
@@ -84,6 +87,74 @@ async def set_price_cache_ttl_seconds(value: int) -> None:
             session.add(BotSetting(key=PRICE_TTL_SETTING_KEY, value=str(value)))
         else:
             setting.value = str(value)
+        await session.commit()
+
+
+async def _get_bot_setting(key: str, default: str) -> str:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, key)
+    return setting.value if setting is not None else default
+
+
+async def _set_bot_setting(key: str, value: str) -> None:
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, key)
+        if setting is None:
+            session.add(BotSetting(key=key, value=value))
+        else:
+            setting.value = value
+        await session.commit()
+
+
+async def get_price_schedule() -> dict[str, object]:
+    """Return schedule mode, explicit times, and interval minutes."""
+    mode = await _get_bot_setting(SCHEDULE_MODE_KEY, "default")
+    times_raw = await _get_bot_setting(SCHEDULE_TIMES_KEY, "[]")
+    intervals_raw = await _get_bot_setting(SCHEDULE_INTERVALS_KEY, "[]")
+    return {
+        "mode": mode if mode in {"default", "replace"} else "default",
+        "times": json.loads(times_raw),
+        "intervals": json.loads(intervals_raw),
+    }
+
+
+async def add_price_schedule_rule(rule_type: str, value: str | int) -> None:
+    key = SCHEDULE_TIMES_KEY if rule_type == "time" else SCHEDULE_INTERVALS_KEY
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, key)
+        values = json.loads(setting.value) if setting is not None else []
+        if value not in values:
+            values.append(value)
+        serialized = json.dumps(sorted(values), separators=(",", ":"))
+        if setting is None:
+            session.add(BotSetting(key=key, value=serialized))
+        else:
+            setting.value = serialized
+        await session.commit()
+
+
+async def remove_price_schedule_rule(rule_type: str, value: str | int) -> bool:
+    key = SCHEDULE_TIMES_KEY if rule_type == "time" else SCHEDULE_INTERVALS_KEY
+    async with AsyncSessionLocal() as session:
+        setting = await session.get(BotSetting, key)
+        values = json.loads(setting.value) if setting is not None else []
+        if value not in values:
+            return False
+        values.remove(value)
+        if setting is None:
+            return False
+        setting.value = json.dumps(sorted(values), separators=(",", ":"))
+        await session.commit()
+        return True
+
+
+async def set_price_schedule_mode(mode: str) -> None:
+    await _set_bot_setting(SCHEDULE_MODE_KEY, mode)
+
+
+async def reset_price_schedule() -> None:
+    async with AsyncSessionLocal() as session:
+        await session.execute(delete(BotSetting).where(BotSetting.key.in_((SCHEDULE_MODE_KEY, SCHEDULE_TIMES_KEY, SCHEDULE_INTERVALS_KEY))))
         await session.commit()
 
 
