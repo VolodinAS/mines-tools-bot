@@ -4,7 +4,7 @@ import json
 import logging
 from zoneinfo import ZoneInfo
 
-from app.bot import bot
+from app.runtime import bot
 from app.database import get_all_notification_settings, get_last_price, get_price_schedule, save_price
 from app.mines_api import mines_api
 from app.price_reporting import calculate_deltas, format_price_lines, snapshot_to_dict
