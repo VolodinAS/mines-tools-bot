@@ -145,9 +145,10 @@ def _schedule_draft_text(mode: str, times: list[str], intervals: list[int]) -> s
     return (
         "📅 <b>Настройка расписания</b>\n"
         f"Режим: {mode_label}\n"
-        "Стандартные часы: 09:00, 15:00, 21:00\n"
+        f"Стандартные часы: {'отключены' if mode == 'replace' else 'включены (09:00, 15:00, 21:00)'}\n"
         f"Дополнительные времена: {time_label}\n"
         f"Интервалы: {interval_label}\n\n"
+        "Интервал отсчитывается от 00:00 по Самаре. Если два правила совпали, опрос будет один раз.\n\n"
         "Выберите действие. Изменения вступят в силу после сохранения."
     )
 
@@ -522,8 +523,11 @@ async def callback_schedule_settings(query: CallbackQuery, state: FSMContext) ->
     ])
     await query.message.edit_text(
         "📅 <b>Расписание опроса (Самара)</b>\n"
-        f"Режим: {mode}\nСтандартные часы: 09:00, 15:00, 21:00\n"
-        f"Дополнительные времена: {times}\nИнтервалы: {intervals}",
+        f"Режим: {mode}\n"
+        f"Стандартные часы: {'отключены' if schedule['mode'] == 'replace' else 'включены: 09:00, 15:00, 21:00'}\n"
+        f"Дополнительные времена: {times}\nИнтервалы: {intervals}\n\n"
+        "Интервал отсчитывается от 00:00. Например, 1h означает каждый час ровно в начале часа. "
+        "Совпадающие правила дают один опрос, не два.",
         reply_markup=keyboard, parse_mode="HTML",
     )
 
@@ -649,7 +653,7 @@ async def callback_schedule_wizard_remove_time(query: CallbackQuery, state: FSMC
     data = await state.get_data()
     rows = [[InlineKeyboardButton(text=f"🗑 {value}", callback_data=f"schedule_wizard:drop_time:{value}")] for value in data["times"]]
     rows.append([InlineKeyboardButton(text="↩️ Назад", callback_data="schedule_wizard:back_draft")])
-    await query.message.edit_text("Выберите дополнительное время для удаления:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await query.message.edit_text("Выберите дополнительное время для удаления (формат HH:MM, например 12:30):", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @dp.callback_query(lambda query: query.data and query.data.startswith("schedule_wizard:drop_time:"))
