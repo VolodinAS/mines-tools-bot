@@ -108,20 +108,7 @@ PUBLIC_BOT_COMMANDS = [
     BotCommand(command="chart_all_time", description="График цен за всё время"),
 ]
 
-ADMIN_ONLY_BOT_COMMANDS = [
-    BotCommand(command="set_history_start", description="Установить начало истории"),
-    BotCommand(command="reset_history_start", description="Сбросить начало истории"),
-    BotCommand(command="set_cache_ttl", description="Настроить срок кеша цен"),
-    BotCommand(command="schedule_show", description="Показать расписание проверок"),
-    BotCommand(command="schedule_add_time", description="Добавить запуск HH:MM"),
-    BotCommand(command="schedule_add_interval", description="Добавить интервал, например 2h"),
-    BotCommand(command="schedule_remove_time", description="Удалить запуск HH:MM"),
-    BotCommand(command="schedule_remove_interval", description="Удалить интервал"),
-    BotCommand(command="schedule_replace", description="Перейти на своё расписание"),
-    BotCommand(command="schedule_use_default", description="Вернуть расписание 9, 15, 21"),
-]
-
-BOT_COMMANDS = PUBLIC_BOT_COMMANDS + ADMIN_ONLY_BOT_COMMANDS
+BOT_COMMANDS = PUBLIC_BOT_COMMANDS
 
 
 def _is_admin(message: Message) -> bool:
@@ -285,10 +272,11 @@ CRYSTAL_LABELS = {
 }
 
 
-def _settings_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔔 Оповещения", callback_data="settings:notifications")],
-    ])
+def _settings_keyboard(is_admin: bool = False) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="🔔 Оповещения", callback_data="settings:notifications")]]
+    if is_admin:
+        rows.append([InlineKeyboardButton(text="🛠 Настройки бота", callback_data="settings:bot_admin")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _notifications_keyboard(mode: str, selected: list[str]) -> InlineKeyboardMarkup:
@@ -319,7 +307,7 @@ async def _show_notifications(target, user_id: int) -> None:
 
 
 async def _register_bot_commands() -> None:
-    """Register public commands globally and admin commands in the admin chat."""
+    """Register public commands globally and clear hidden admin commands from admin scope."""
     try:
         await bot.set_my_commands(PUBLIC_BOT_COMMANDS)
         admin_chat = await bot.get_chat(settings.ADMIN_CHAT_ID)
@@ -330,7 +318,7 @@ async def _register_bot_commands() -> None:
                 chat_id=settings.ADMIN_CHAT_ID,
                 user_id=settings.ADMIN_USER_ID,
             )
-        await bot.set_my_commands(BOT_COMMANDS, scope=scope)
+        await bot.set_my_commands(PUBLIC_BOT_COMMANDS, scope=scope)
         logging.info("Список команд Telegram зарегистрирован")
     except Exception:
         logging.exception("Не удалось зарегистрировать список команд Telegram; polling продолжится")
@@ -437,7 +425,37 @@ async def cmd_settings(message: Message) -> None:
     if not message.from_user:
         return
     await ensure_notification_settings(message.from_user.id)
-    await message.answer("⚙️ <b>Настройки</b>", reply_markup=_settings_keyboard(), parse_mode="HTML")
+    is_admin = message.from_user.id == settings.ADMIN_USER_ID
+    await message.answer("⚙️ <b>Настройки</b>", reply_markup=_settings_keyboard(is_admin), parse_mode="HTML")
+
+
+@dp.callback_query(lambda query: query.data == "settings:bot_admin")
+async def callback_bot_admin_settings(query: CallbackQuery) -> None:
+    if query.from_user.id != settings.ADMIN_USER_ID or query.message is None:
+        await query.answer("Доступ запрещён", show_alert=True)
+        return
+    await query.answer()
+    text = (
+        "🛠 <b>Настройки бота</b>\n\n"
+        "Команды доступны только администратору. Отправьте нужную команду сообщением:\n\n"
+        "<b>История цен</b>\n"
+        "<code>/set_history_start 2026-01-01</code> — задать дату начала истории\n"
+        "<code>/reset_history_start</code> — учитывать всю историю\n\n"
+        "<b>Срок кеша</b>\n"
+        "<code>/set_cache_ttl 5h</code> — пример срока; доступны h, m, s, минимум 1m, 0 отключает кеш\n\n"
+        "<b>Расписание опроса</b>\n"
+        "<code>/schedule_show</code> — показать расписание\n"
+        "<code>/schedule_add_time 12:30</code> — добавить ежедневное время\n"
+        "<code>/schedule_add_interval 2h</code> — добавить интервал\n"
+        "<code>/schedule_remove_time 12:30</code> — удалить время\n"
+        "<code>/schedule_remove_interval 2h</code> — удалить интервал\n"
+        "<code>/schedule_replace</code> — оставить пользовательское расписание\n"
+        "<code>/schedule_use_default</code> — вернуть 09:00, 15:00, 21:00"
+    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="↩️ Назад", callback_data="settings:back")],
+    ])
+    await query.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
 
 
 @dp.callback_query(lambda query: query.data == "settings:notifications")
@@ -453,7 +471,11 @@ async def callback_settings_back(query: CallbackQuery) -> None:
     if query.message is None:
         return
     await query.answer()
-    await query.message.edit_text("⚙️ <b>Настройки</b>", reply_markup=_settings_keyboard(), parse_mode="HTML")
+    await query.message.edit_text(
+        "⚙️ <b>Настройки</b>",
+        reply_markup=_settings_keyboard(query.from_user.id == settings.ADMIN_USER_ID),
+        parse_mode="HTML",
+    )
 
 
 @dp.callback_query(lambda query: query.data and query.data.startswith("notify:mode:"))
