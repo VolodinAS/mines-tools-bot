@@ -1,18 +1,25 @@
 import asyncio
-from datetime import datetime, time, timedelta, timezone as tz
 import json
 import logging
+from datetime import datetime, time, timedelta
+from datetime import timezone as tz
 from zoneinfo import ZoneInfo
 
-from app.runtime import bot
-from app.database import get_all_notification_settings, get_last_price, get_price_schedule, save_price
+from app.database import (
+    get_all_notification_settings,
+    get_last_price,
+    get_price_schedule,
+    save_price,
+)
 from app.mines_api import mines_api
 from app.price_reporting import calculate_deltas, format_price_lines, snapshot_to_dict
-
+from app.retries import fetch_with_retries, send_notification
+from app.runtime import bot
 
 SAMARA_TZ = ZoneInfo("Europe/Samara")
 DEFAULT_SCHEDULE_TIMES = ("09:00", "15:00", "21:00")
 schedule_changed = asyncio.Event()
+price_check_lock = asyncio.Lock()
 
 
 def notify_schedule_changed() -> None:
@@ -59,42 +66,45 @@ def get_next_run(now: datetime, schedule: dict[str, object]) -> datetime:
 
 
 async def check_prices_task() -> None:
+    async with price_check_lock:
+        await _check_prices_task()
+
+
+async def _check_prices_task() -> None:
     """Основная задача: проверяет цены, сравнивает с прошлыми и шлёт алерт."""
     logging.info("Плановая проверка цен началась")
     try:
-        current_prices = await mines_api.get_crystal_prices()
+        current_prices = await fetch_with_retries(mines_api.get_crystal_prices)
         last_price = await get_last_price()
-    
+
         deltas = calculate_deltas(current_prices, snapshot_to_dict(last_price))
         report_lines = format_price_lines(current_prices, deltas)
-    
-    # Форматируем текущее время для Самары
+
+        # Форматируем текущее время для Самары
         samara_tz = ZoneInfo("Europe/Samara")
         current_time = datetime.now(tz.utc).astimezone(samara_tz).strftime("%d.%m.%Y %H:%M:%S")
-    
-    # Формируем сообщение
+
+        # Формируем сообщение
         msg = "📊 <b>Текущие цены на кристаллы:</b>\n" + "\n".join(report_lines)
-    
-    # Добавляем время проверки
+
+        # Добавляем время проверки
         msg += f"\n\n <b>Время проверки:</b> {current_time} (Самара)"
-    
+
         await save_price(current_prices)
 
-        for subscriber in await get_all_notification_settings():
+        async def notify(subscriber):
             selected = json.loads(subscriber.selected_crystals)
             should_notify = subscriber.notification_mode == "all"
             if subscriber.notification_mode == "special":
-                should_notify = any(
-                    deltas.get(color) is not None and deltas[color] > 0
-                    for color in selected
-                )
+                should_notify = any(deltas.get(color) is not None and deltas[color] > 0 for color in selected)
             if not should_notify:
-                continue
+                return
             try:
-                await bot.send_message(subscriber.user_id, msg, parse_mode="HTML")
+                await send_notification(bot.send_message, subscriber.user_id, msg)
             except Exception:
                 logging.exception("Не удалось отправить уведомление пользователю %s", subscriber.user_id)
 
+        await asyncio.gather(*(notify(subscriber) for subscriber in await get_all_notification_settings()))
         logging.info("Плановая проверка цен завершена успешно")
     except Exception:
         logging.exception("Ошибка плановой проверки цен")
