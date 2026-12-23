@@ -56,6 +56,19 @@ bot = Bot(token=settings.BOT_TOKEN)
 dp = Dispatcher()
 api_update_lock = asyncio.Lock()
 
+
+@dp.startup()
+async def notify_admin_bot_started() -> None:
+    """Notify the administrator after polling startup has completed."""
+    started_at = datetime.now(tz.utc).astimezone(SAMARA_TZ).strftime("%d.%m.%Y %H:%M:%S")
+    try:
+        await bot.send_message(
+            settings.ADMIN_CHAT_ID,
+            f"✅ Бот запущен и готов принимать команды.\n🕒 Время запуска: {started_at} (Самара).",
+        )
+    except Exception:
+        logging.exception("Не удалось отправить администратору уведомление о запуске бота")
+
 MAX_PRICE_COMMANDS = {
     "max_today": ("today", "сегодня"),
     "max_week": ("week", "текущую неделю"),
